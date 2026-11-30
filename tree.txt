@@ -333,6 +333,7 @@ app/src/main/java/com/nuvio/tv/core/streams/PlaybackAvailability.kt
 app/src/main/java/com/nuvio/tv/core/streams/PlaybackLinkWarmup.kt
 app/src/main/java/com/nuvio/tv/core/streams/PlaybackPrefetchCoordinator.kt
 app/src/main/java/com/nuvio/tv/core/streams/PlaybackWarmupStore.kt
+app/src/main/java/com/nuvio/tv/core/streams/PrefetchSourceCatalog.kt
 app/src/main/java/com/nuvio/tv/core/streams/PrefetchTarget.kt
 app/src/main/java/com/nuvio/tv/core/streams/StreamBadgePresentation.kt
 app/src/main/java/com/nuvio/tv/core/streams/StreamBadgeRules.kt

@@ -299,7 +299,8 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                     sessionChunkBytes
                 ),
                 shouldAllowBackgroundPrefetch = { parallelStartupPrefetchUnlocked.get() },
-                onResolvedUri = { resolved -> currentVodCacheResolvedUrl = resolved?.toString() }
+                onResolvedUri = { resolved -> currentVodCacheResolvedUrl = resolved?.toString() },
+                requestHeaders = sanitizedHeaders
             )
         } else if (directLoopback) {
             PlayerPlaybackNetworking.createHttpDataSourceFactory(sanitizedHeaders, useLongReadTimeout = true)
