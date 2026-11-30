@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.streams
 
 import com.nuvio.tv.core.profile.ProfileManager
+import com.nuvio.tv.core.debrid.DirectDebridResolver
 import com.nuvio.tv.data.local.BingeGroupCacheDataStore
 import com.nuvio.tv.data.local.CachedStreamLink
 import com.nuvio.tv.data.local.PlayerSettings
@@ -27,6 +28,7 @@ class PrefetchLoadBudgetRegressionTest {
             testScheduler.runCurrent()
         }
         assertEquals(0, fixture.searches)
+        assertEquals(0, fixture.resolves)
         assertEquals(0, fixture.warmups)
     }
 
@@ -46,6 +48,7 @@ class PrefetchLoadBudgetRegressionTest {
         testScheduler.advanceTimeBy(2_000)
         testScheduler.runCurrent()
         assertEquals(0, fixture.searches)
+        assertEquals(0, fixture.resolves)
         assertEquals(1, fixture.warmups)
     }
 
@@ -55,12 +58,16 @@ class PrefetchLoadBudgetRegressionTest {
         testScheduler.advanceTimeBy(2_000)
         testScheduler.runCurrent()
         assertEquals(0, fixture.searches)
+        assertEquals(0, fixture.resolves)
+        assertEquals(0, fixture.warmups)
     }
 
     @Test fun `disabled settings and quick exits do not search`() = runTest {
         val fixture = Fixture(this, PlayerSettings(prefetchMovieOnDetails = false), dwellMs = 1_000)
         repeat(10) { fixture.coordinator.request(fixture.target(it)); testScheduler.advanceTimeBy(900); testScheduler.runCurrent() }
         assertEquals(0, fixture.searches)
+        assertEquals(0, fixture.resolves)
+        assertEquals(0, fixture.warmups)
     }
 
     @Test fun `dwell search is reused by play and hourly requests stop at twenty`() = runTest {
@@ -69,6 +76,8 @@ class PrefetchLoadBudgetRegressionTest {
         testScheduler.advanceTimeBy(2_000); testScheduler.runCurrent()
         fixture.playSearch("movie", "video0")
         assertEquals(1, fixture.searches)
+        assertEquals(0, fixture.resolves)
+        assertEquals(0, fixture.warmups)
 
         repeat(24) { index ->
             fixture.coordinator.request(fixture.target(index + 1))
@@ -101,9 +110,15 @@ class PrefetchLoadBudgetRegressionTest {
         private val activeId = MutableStateFlow(1)
         private val prefetchedKeys = mutableSetOf<Pair<String, String>>()
         var searches = 0
+        var resolves = 0
         var warmups = 0
+        private val resolver = mockk<DirectDebridResolver>(relaxed = true)
         init {
             coEvery { warmup.warm(any(), any(), any(), any(), any()) } answers { warmups++; true }
+            coEvery { resolver.resolve(any(), any(), any(), any(), any()) } answers {
+                resolves++
+                throw IllegalStateException("No stream expected in this fixture")
+            }
             every { settingsStore.playerSettings } returns MutableStateFlow(settings)
             every { profile.activeProfileId } returns activeId
             coEvery { repository.getCachedStreamsFromAllAddons(any(), any(), any(), any()) } returns null
@@ -117,7 +132,7 @@ class PrefetchLoadBudgetRegressionTest {
         }
         // No search here returns streams, so nothing reaches the resolver or the source catalog.
         val coordinator = PlaybackPrefetchCoordinator(
-            settingsStore, repository, profile, warmup, mockk(), mockk(), mockk(),
+            settingsStore, repository, profile, warmup, resolver, mockk(), mockk(),
             mockk<BingeGroupCacheDataStore>(relaxed = true), scope, dwellMs
         ) { testTime }
         private var testTime: Long = 1
