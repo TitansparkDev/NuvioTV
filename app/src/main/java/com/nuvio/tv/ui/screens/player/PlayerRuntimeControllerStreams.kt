@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
+import com.nuvio.tv.core.debrid.hasDebridDeliveryLink
+import com.nuvio.tv.data.local.StreamLinkReusePolicy
 import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
 import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.network.NetworkResult
@@ -772,30 +774,60 @@ internal fun PlayerRuntimeController.handleStreamRedirect(requestedUrl: String, 
             target.getStreamUrl() ?: resolvedUrl,
             currentHeaders
         )
-        persistSelectedStreamForReuse(stream = target, url = targetRequest.url, headers = targetRequest.headers)
+        persistSelectedStreamForReuse(
+            stream = target,
+            url = targetRequest.url,
+            headers = targetRequest.headers,
+            redirectedFrom = requestedUrl
+        )
     }
 }
 
 private fun PlayerRuntimeController.persistSelectedStreamForReuse(
     stream: Stream,
     url: String,
-    headers: Map<String, String>
+    headers: Map<String, String>,
+    /** The URL the add-on redirected away from, when this rewrites the link saved for it. */
+    redirectedFrom: String? = null
 ) {
     if (!streamReuseLastLinkEnabled || stream.serverTarget != null) return
 
     val key = streamCacheKey ?: return
     val streamName = (stream.name?.takeIf { it.isNotBlank() } ?: stream.addonName)?.takeIf { it.isNotBlank() }
         ?: title
+    val season = currentSeason
+    val episode = currentEpisode
+    val filename = currentFilename
+    val videoHash = currentVideoHash
+    val videoSize = currentVideoSize
 
     scope.launch {
+        val debridLink = stream.hasDebridDeliveryLink()
+        val identity = if (debridLink) directDebridResolver.identityOf(stream, season, episode) else null
+        if (debridLink && identity == null) {
+            // It could only be replayed, which a debrid link never is.
+            streamLinkCacheDataStore.remove(key)
+            return@launch
+        }
+        val redirect = redirectedFrom?.let { requestedUrl ->
+            StreamLinkReusePolicy.afterRedirect(
+                previous = streamLinkCacheDataStore.get(key),
+                requestedUrl = requestedUrl,
+                newUrl = url,
+                nowMs = System.currentTimeMillis()
+            )
+        }
         streamLinkCacheDataStore.save(
             contentKey = key,
             url = url,
             streamName = streamName,
             headers = headers,
-            filename = currentFilename,
-            videoHash = currentVideoHash,
-            videoSize = currentVideoSize,
+            filename = filename,
+            videoHash = videoHash,
+            videoSize = videoSize,
+            originalUrl = if (identity == null) redirect?.originalUrl ?: url else null,
+            directDebrid = identity,
+            issuedAtMs = redirect?.issuedAtMs,
             infoHash = stream.getEffectiveInfoHash(),
             fileIdx = stream.getEffectiveFileIdx(),
             bingeGroup = stream.behaviorHints?.bingeGroup,

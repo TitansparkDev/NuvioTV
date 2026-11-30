@@ -1723,6 +1723,7 @@ app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsAutoPlayWaitTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsInstantPlaybackTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsTimeoutMigrationTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsTimeoutPredicateTest.kt
+app/src/test/java/com/nuvio/tv/data/local/StreamLinkCacheReuseTest.kt
 app/src/test/java/com/nuvio/tv/data/local/SubtitleStyleHdrOverrideTest.kt
 app/src/test/java/com/nuvio/tv/data/local/TraktAuthDataStoreTest.kt
 app/src/test/java/com/nuvio/tv/data/local/WatchProgressBucketsTest.kt
