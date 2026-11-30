@@ -208,7 +208,8 @@ internal object MatroskaChapterLoader {
         return if (hasSensitiveAuthHeaders) originalUrl else resolvedUrl
     }
 
-    private suspend fun fetchRange(
+    /** One range request; also used by [Mp4ChapterLoader]. */
+    internal suspend fun fetchRange(
         url: String,
         headers: Map<String, String>,
         start: Long,

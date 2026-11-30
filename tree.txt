@@ -973,6 +973,7 @@ app/src/main/java/com/nuvio/tv/ui/screens/player/LivePlaybackUiPolicy.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/LoadingOverlay.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/LoggingDataSource.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/MatroskaChapterLoader.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/Mp4ChapterLoader.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/MpvDialogueLeveler.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/MpvHi10pFallback.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/MpvMediaSessionPlayer.kt
@@ -1944,6 +1945,7 @@ app/src/test/java/com/nuvio/tv/ui/screens/player/LivePlaybackUiPolicyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MatroskaChapterLoaderTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MatroskaChapterParserTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MergeSkipIntervalsTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/Mp4ChapterLoaderTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MpvPlaybackErrorPolicyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MpvPlaybackFailureTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/MpvPlaybackPositionTest.kt

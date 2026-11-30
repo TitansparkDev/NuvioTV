@@ -95,27 +95,56 @@ internal fun PlayerRuntimeController.dismissChaptersPanel() {
     scheduleHideControls()
 }
 
+internal enum class ExoChapterContainer { MATROSKA, MP4 }
+
+private val MATROSKA_MIME_TYPES = setOf("video/x-matroska", "video/webm")
+private val MP4_MIME_TYPES = setOf("video/mp4", "audio/mp4", "video/quicktime", "video/x-m4v")
+private val MP4_EXTENSIONS = setOf("mp4", "mov", "m4v")
+private val MANIFEST_EXTENSIONS = setOf("m3u8", "mpd")
+
 /**
- * ExoPlayer does not read Matroska chapters, so they are read from the file once its first frame
- * is shown. Chapters are loaded when the chapters UI is enabled OR skip intro is enabled,
- * and only for Matroska streams (the loader returns empty for non-MKV).
+ * Which chapter loader suits the playing stream, or null for none. [containerMime] is what ExoPlayer
+ * found in the file; while it is unknown, the filename or URL extension picks MP4, else Matroska
+ * (whose loader gives nothing for any other file).
+ */
+internal fun exoChapterContainer(containerMime: String?, url: String, filename: String?): ExoChapterContainer? {
+    fun extension(name: String) = name.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    val urlExtension = extension(url.substringBefore('?').substringBefore('#'))
+    // HLS and DASH segments can be MP4 themselves, but the manifest URL is not a file with chapters.
+    if (urlExtension in MANIFEST_EXTENSIONS) return null
+    return when (containerMime) {
+        in MATROSKA_MIME_TYPES -> ExoChapterContainer.MATROSKA
+        in MP4_MIME_TYPES -> ExoChapterContainer.MP4
+        null -> {
+            val isMp4 = urlExtension in MP4_EXTENSIONS ||
+                filename?.let { extension(it) in MP4_EXTENSIONS } == true
+            if (isMp4) ExoChapterContainer.MP4 else ExoChapterContainer.MATROSKA
+        }
+        else -> null
+    }
+}
+
+/**
+ * ExoPlayer does not read Matroska or MP4 chapters, so they are read from the file once its first
+ * frame is shown. Chapters are loaded when the chapters UI is enabled OR skip intro is enabled,
+ * and only for Matroska and MP4/MOV/M4V streams.
  */
 internal fun PlayerRuntimeController.loadExoChapters() {
     exoChapterLoadJob?.cancel()
     if (isUsingMpvEngine() || _playbackTimeline.value.isLive) return
     val url = currentStreamUrl
     val headers = currentHeaders
+    val filename = currentFilename
     exoChapterLoadJob = scope.launch {
         val settings = playerSettingsDataStore.playerSettings.first()
         if (!settings.exoChaptersEnabled && !skipIntroEnabled) return@launch
-        // Only probe for chapters if the container is Matroska/WebM.
-        // This avoids the extra HTTP request for MP4, HLS, and other formats.
+        // Only probe containers that have a loader, to avoid extra HTTP requests for other formats.
         val containerMime = _exoPlayer?.videoFormat?.containerMimeType
-        if (containerMime != null
-            && containerMime != "video/x-matroska"
-            && containerMime != "video/webm"
-        ) return@launch
-        val chapters = MatroskaChapterLoader.load(url, headers)
+        val chapters = when (exoChapterContainer(containerMime, url, filename)) {
+            ExoChapterContainer.MATROSKA -> MatroskaChapterLoader.load(url, headers)
+            ExoChapterContainer.MP4 -> Mp4ChapterLoader.load(url, headers)
+            null -> return@launch
+        }
         if (chapters.isEmpty() || isUsingMpvEngine() || currentStreamUrl != url) return@launch
         if (settings.exoChaptersEnabled) {
             _uiState.update { it.copy(chapters = chapters) }
