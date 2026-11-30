@@ -122,6 +122,7 @@ internal fun PlaybackSettingsDialogs(
     p2p: P2pSettingsUi,
     installedAddonNames: List<String>,
     enabledPluginNames: List<String>,
+    autoPlayWaitSourceNames: List<String>,
     onUpdate: PlaybackSettingsUpdate,
     onDismiss: () -> Unit
 ) {
@@ -151,7 +152,9 @@ internal fun PlaybackSettingsDialogs(
             onDismiss = onDismiss
         )
         else -> {
-            AutoPlaySettingsDialogs(dialog, settings, installedAddonNames, enabledPluginNames, onUpdate, onDismiss)
+            AutoPlaySettingsDialogs(
+                dialog, settings, installedAddonNames, enabledPluginNames, autoPlayWaitSourceNames, onUpdate, onDismiss
+            )
             AudioSettingsDialogs(dialog, settings, onUpdate, onDismiss)
             SubtitleSettingsDialogs(dialog, settings, onUpdate, onDismiss)
             VideoSettingsDialogs(dialog, settings, onUpdate, onDismiss)

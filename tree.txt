@@ -1530,6 +1530,7 @@ app/src/main/res/values/audio_sync_strings.xml
 app/src/main/res/values/colors.xml
 app/src/main/res/values/ids.xml
 app/src/main/res/values/strings.xml
+app/src/main/res/values/strings_autoplay_wait.xml
 app/src/main/res/values/strings_party.xml
 app/src/main/res/values/strings_ratings.xml
 app/src/main/res/values/strings_servers.xml
@@ -1702,6 +1703,7 @@ app/src/test/java/com/nuvio/tv/data/local/CollectionsDataStoreSourceMigrationTes
 app/src/test/java/com/nuvio/tv/data/local/DeviceLocalPlayerPreferencesTest.kt
 app/src/test/java/com/nuvio/tv/data/local/DiscoverLocationMigrationTest.kt
 app/src/test/java/com/nuvio/tv/data/local/EpisodeShuffleStoreTest.kt
+app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsAutoPlayWaitTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsInstantPlaybackTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsTimeoutMigrationTest.kt
 app/src/test/java/com/nuvio/tv/data/local/PlayerSettingsTimeoutPredicateTest.kt

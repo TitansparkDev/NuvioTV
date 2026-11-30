@@ -2,23 +2,22 @@ package com.nuvio.tv.data.repository
 
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.domain.model.AddonStreams
+import com.nuvio.tv.domain.repository.StreamSearchProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 internal data class StreamSearchRequestKey(
     val profileId: Int,
@@ -30,6 +29,43 @@ internal data class StreamSearchRequestKey(
     val searchMode: String = "",
     val priorityBingeGroup: String = ""
 )
+
+/**
+ * The live [StreamSearchProgress] of one search. A source name can cover several jobs (plugins
+ * grouped by their repository); it is finished once all of them are, or its deadline passed.
+ * The search's single result consumer is the only writer while the search runs.
+ */
+internal class StreamSearchProgressTracker(startedAtMs: Long) {
+    private val state = MutableStateFlow(StreamSearchProgress(emptyList(), emptySet(), startedAtMs))
+    private val pendingJobs = HashMap<String, MutableSet<String>>()
+    val progress: StateFlow<StreamSearchProgress> = state.asStateFlow()
+
+    /** Records every job at once, so progress never shows only some of the search's sources. */
+    @Synchronized
+    fun request(jobs: List<Pair<String, String>>, orderedSources: List<String>) {
+        jobs.forEach { (source, jobId) -> pendingJobs.getOrPut(source) { mutableSetOf() }.add(jobId) }
+        reorder(orderedSources)
+    }
+
+    fun reorder(orderedSources: List<String>) {
+        state.update { it.copy(requestedSources = orderedSources.distinct()) }
+    }
+
+    @Synchronized
+    fun jobFinished(source: String, jobId: String) {
+        val pending = pendingJobs[source] ?: return
+        pending.remove(jobId)
+        if (pending.isEmpty()) finish(listOf(source))
+    }
+
+    fun finish(sources: Collection<String>) {
+        state.update { it.copy(finishedSources = it.finishedSources + sources) }
+    }
+
+    fun finishAll() {
+        state.update { it.copy(finishedSources = it.finishedSources + it.requestedSources) }
+    }
+}
 
 /**
  * Keeps a small set of source searches alive independently of UI collectors.
@@ -48,7 +84,8 @@ internal class StreamSearchSessionCache(
     )
 
     private class Session(
-        val state: MutableStateFlow<Snapshot>
+        val state: MutableStateFlow<Snapshot>,
+        val tracker: StreamSearchProgressTracker
     ) {
         lateinit var job: Job
         @Volatile var invalidated: Boolean = false
@@ -56,13 +93,14 @@ internal class StreamSearchSessionCache(
         var lastSuccessfulResult: NetworkResult.Success<List<AddonStreams>>? = null
     }
 
-    private val mutex = Mutex()
+    // A lock, not a coroutine mutex: progress() is read without suspending.
+    private val lock = Any()
     private val sessions = LinkedHashMap<StreamSearchRequestKey, Session>(16, 0.75f, true)
 
     fun observe(
         key: StreamSearchRequestKey,
         forceRefresh: Boolean,
-        producer: () -> Flow<NetworkResult<List<AddonStreams>>>
+        producer: (StreamSearchProgressTracker) -> Flow<NetworkResult<List<AddonStreams>>>
     ): Flow<NetworkResult<List<AddonStreams>>> = flow {
         val session = acquireSession(key, forceRefresh, producer)
         var emittedVersion = -1L
@@ -84,16 +122,16 @@ internal class StreamSearchSessionCache(
      * another plugin's cache is not returned. When the caller does not, a single
      * cached priority is used; several competing priorities are left unresolved.
      */
-    suspend fun peek(key: StreamSearchRequestKey): List<AddonStreams>? = mutex.withLock {
+    suspend fun peek(key: StreamSearchRequestKey): List<AddonStreams>? = synchronized(lock) {
         removeExpiredLocked()
         val matches = sessions.filterKeys { it.matchesCachedRequest(key) }
-        if (matches.isEmpty()) return@withLock null
+        if (matches.isEmpty()) return@synchronized null
         val samePriority = matches.filterKeys { it.priorityBingeGroup == key.priorityBingeGroup }
         val candidates = when {
             samePriority.isNotEmpty() -> samePriority
-            key.priorityBingeGroup.isNotEmpty() -> return@withLock null
+            key.priorityBingeGroup.isNotEmpty() -> return@synchronized null
             matches.keys.map { it.priorityBingeGroup }.distinct().size == 1 -> matches
-            else -> return@withLock null
+            else -> return@synchronized null
         }
         val ordered = candidates.entries.sortedWith(
             compareByDescending<Map.Entry<StreamSearchRequestKey, Session>> { it.key == key }
@@ -103,20 +141,39 @@ internal class StreamSearchSessionCache(
             ?: ordered.firstNotNullOfOrNull { snapshotData(it.value) }
     }
 
-    private suspend fun acquireSession(
+    /**
+     * Progress of the held search for this media that was most recently started or joined.
+     * Sessions of one media share a source setup: a changed setup replaces the older ones.
+     */
+    fun progress(
+        profileId: Int,
+        type: String,
+        videoId: String,
+        season: Int?,
+        episode: Int?
+    ): StateFlow<StreamSearchProgress>? = synchronized(lock) {
+        removeExpiredLocked()
+        // Iteration runs from the least to the most recently accessed session.
+        sessions.entries.lastOrNull { (key, _) ->
+            key.profileId == profileId && key.type == type && key.videoId == videoId &&
+                key.season == season && key.episode == episode
+        }?.value?.tracker?.progress
+    }
+
+    private fun acquireSession(
         key: StreamSearchRequestKey,
         forceRefresh: Boolean,
-        producer: () -> Flow<NetworkResult<List<AddonStreams>>>
+        producer: (StreamSearchProgressTracker) -> Flow<NetworkResult<List<AddonStreams>>>
     ): Session {
         var created: Session? = null
-        val selected = mutex.withLock {
+        val selected = synchronized(lock) {
             removeExpiredLocked()
             removeObsoleteSessionsLocked(key)
 
             if (forceRefresh) {
                 sessions.remove(key)?.cancelAndComplete()
             } else {
-                sessions[key]?.let { return@withLock it }
+                sessions[key]?.let { return@synchronized it }
             }
 
             createSession(key, producer).also { session ->
@@ -125,15 +182,13 @@ internal class StreamSearchSessionCache(
                 created = session
             }
         }
-        withContext(NonCancellable) {
-            created?.job?.start()
-        }
+        created?.job?.start()
         return selected
     }
 
     private fun createSession(
         key: StreamSearchRequestKey,
-        producer: () -> Flow<NetworkResult<List<AddonStreams>>>
+        producer: (StreamSearchProgressTracker) -> Flow<NetworkResult<List<AddonStreams>>>
     ): Session {
         val session = Session(
             MutableStateFlow(
@@ -142,11 +197,12 @@ internal class StreamSearchSessionCache(
                     version = 0L,
                     isComplete = false
                 )
-            )
+            ),
+            StreamSearchProgressTracker(nowMs())
         )
         session.job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                producer().collect { result ->
+                producer(session.tracker).collect { result ->
                     if (result is NetworkResult.Success && result.data.isNotEmpty()) {
                         session.lastSuccessfulResult = result
                     }
@@ -175,8 +231,10 @@ internal class StreamSearchSessionCache(
         return session
     }
 
-    private suspend fun completeSession(key: StreamSearchRequestKey, session: Session) {
+    private fun completeSession(key: StreamSearchRequestKey, session: Session) {
         if (session.invalidated) return
+        // Nothing is left to wait for once the search ended, however it ended.
+        session.tracker.finishAll()
         session.state.update { current ->
             val lastSuccess = session.lastSuccessfulResult
             if (lastSuccess != null && current.result !is NetworkResult.Success) {
@@ -189,8 +247,8 @@ internal class StreamSearchSessionCache(
                 current.copy(isComplete = true)
             }
         }
-        mutex.withLock {
-            if (sessions[key] !== session) return@withLock
+        synchronized(lock) {
+            if (sessions[key] !== session) return@synchronized
             if (session.lastSuccessfulResult != null) {
                 session.completedAtMs = nowMs()
             } else {

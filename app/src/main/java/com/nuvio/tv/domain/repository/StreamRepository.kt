@@ -5,11 +5,35 @@ import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
-data class StreamSearchProgress(val requestedSources: List<String>, val finishedSources: Set<String>)
+/** How long after its request started a silent source counts as finished for autoplay. */
+const val SOURCE_ANSWER_DEADLINE_MS = 12_000L
+
+/**
+ * Which sources one search asked and which of them autoplay no longer waits for.
+ *
+ * @property requestedSources add-on, plugin and server display names, in the order autoplay ranks
+ * their streams. Empty only until the search has launched its sources, so an empty list never
+ * means that every source is finished.
+ * @property finishedSources sources that answered (with any number of streams), failed, or stayed
+ * silent for [SOURCE_ANSWER_DEADLINE_MS]. A later answer is still listed. A source's streams are in
+ * the search results before it is listed here because it answered.
+ * @property startedAtMs when the search started, in wall-clock milliseconds.
+ */
+data class StreamSearchProgress(
+    val requestedSources: List<String>,
+    val finishedSources: Set<String>,
+    val startedAtMs: Long
+)
 
 interface StreamRepository {
-    fun searchProgress(type: String, videoId: String, season: Int?, episode: Int?): StreamSearchProgress? = null
+    /**
+     * Live progress of the active profile's shared search for this video, the one most recently
+     * started or joined. Null when no search is held. Never starts a search.
+     */
+    fun searchProgress(type: String, videoId: String, season: Int?, episode: Int?): StateFlow<StreamSearchProgress>? = null
+
     /** Suspends local plugin work while playback owns the device, then resumes the same search. */
     fun setLocalPluginSearchPaused(paused: Boolean)
 

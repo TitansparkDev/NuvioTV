@@ -63,6 +63,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.core.build.AppFeaturePolicy
+import com.nuvio.tv.data.local.AutoPlayWaitMode
 import com.nuvio.tv.data.local.PlayerPreference
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.NextEpisodeThresholdMode
@@ -200,9 +201,40 @@ internal fun PlaybackStreamSelectionSection(
         onClick = onNavigateToAddonSpeed
     )
 
+    // The wait rule also picks the next episode, which can auto-play while stream selection is manual.
+    val showWaitRows = settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL ||
+        settings.streamAutoPlayNextEpisodeEnabled
+    val waitsForSources = showWaitRows && settings.streamAutoPlayWaitMode == AutoPlayWaitMode.CHOSEN_SOURCES
+    if (showWaitRows) {
+        SettingsActionRow(
+            title = stringResource(R.string.autoplay_wait_mode_title),
+            subtitle = null,
+            value = stringResource(
+                when (settings.streamAutoPlayWaitMode) {
+                    AutoPlayWaitMode.CHOSEN_SOURCES -> R.string.autoplay_wait_mode_chosen
+                    AutoPlayWaitMode.TIMER -> R.string.autoplay_wait_mode_timer
+                }
+            ),
+            onClick = { onOpenDialog(PlaybackDialog.STREAM_AUTO_PLAY_WAIT_MODE) }
+        )
+    }
+    if (waitsForSources) {
+        SettingsActionRow(
+            title = stringResource(R.string.autoplay_wait_sources_title),
+            subtitle = null,
+            value = selectionSummary(
+                selectedCount = settings.streamAutoPlayWaitSources.size,
+                allLabel = stringResource(R.string.autoplay_wait_sources_all)
+            ),
+            onClick = { onOpenDialog(PlaybackDialog.STREAM_AUTO_PLAY_WAIT_SOURCES) }
+        )
+    }
+
     val timeoutSeconds = settings.streamAutoPlayTimeoutSeconds
     SliderSettingsItem(
-        title = stringResource(R.string.autoplay_timeout_title),
+        title = stringResource(
+            if (waitsForSources) R.string.autoplay_wait_longest_title else R.string.autoplay_timeout_title
+        ),
         subtitle = stringResource(R.string.autoplay_timeout_sub),
         values = PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_VALUES,
         selected = timeoutSeconds,
@@ -395,6 +427,7 @@ internal fun AutoPlaySettingsDialogs(
     settings: PlayerSettings,
     installedAddonNames: List<String>,
     enabledPluginNames: List<String>,
+    autoPlayWaitSourceNames: List<String>,
     onUpdate: PlaybackSettingsUpdate,
     onDismiss: () -> Unit
 ) {
@@ -445,6 +478,22 @@ internal fun AutoPlaySettingsDialogs(
             items = enabledPluginNames,
             selectedItems = settings.streamAutoPlaySelectedPlugins,
             onSelectionSaved = { selected -> onUpdate { setStreamAutoPlaySelectedPlugins(selected) } },
+            onDismiss = onDismiss
+        )
+        PlaybackDialog.STREAM_AUTO_PLAY_WAIT_MODE -> AutoPlayWaitModeDialog(
+            selectedMode = settings.streamAutoPlayWaitMode,
+            onModeSelected = { mode ->
+                onUpdate { setStreamAutoPlayWaitMode(mode) }
+                onDismiss()
+            },
+            onDismiss = onDismiss
+        )
+        PlaybackDialog.STREAM_AUTO_PLAY_WAIT_SOURCES -> StreamAutoPlayProviderSelectionDialog(
+            title = stringResource(R.string.autoplay_wait_sources_title),
+            allLabel = stringResource(R.string.autoplay_wait_sources_all),
+            items = autoPlayWaitSourceNames,
+            selectedItems = settings.streamAutoPlayWaitSources,
+            onSelectionSaved = { selected -> onUpdate { setStreamAutoPlayWaitSources(selected) } },
             onDismiss = onDismiss
         )
         PlaybackDialog.REUSE_LAST_LINK_CACHE -> StreamReuseLastLinkCacheDurationDialog(
@@ -530,6 +579,26 @@ private fun StreamAutoPlayModeDialog(
         onOptionSelected = onModeSelected,
         onDismiss = onDismiss,
         width = 460.dp,
+        maxHeight = 320.dp
+    )
+}
+
+@Composable
+private fun AutoPlayWaitModeDialog(
+    selectedMode: AutoPlayWaitMode,
+    onModeSelected: (AutoPlayWaitMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    SettingsSingleChoiceDialog(
+        title = stringResource(R.string.autoplay_wait_mode_title),
+        options = listOf(
+            SettingsPickerOption(AutoPlayWaitMode.CHOSEN_SOURCES, stringResource(R.string.autoplay_wait_mode_chosen)),
+            SettingsPickerOption(AutoPlayWaitMode.TIMER, stringResource(R.string.autoplay_wait_mode_timer))
+        ),
+        selectedValue = selectedMode,
+        onOptionSelected = onModeSelected,
+        onDismiss = onDismiss,
+        width = 520.dp,
         maxHeight = 320.dp
     )
 }
