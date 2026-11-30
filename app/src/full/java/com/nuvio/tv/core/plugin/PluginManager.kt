@@ -737,7 +737,8 @@ class PluginManager @Inject constructor(
     
     /**
      * Execute all enabled scrapers and emit results as each scraper completes.
-     * Returns a Flow that emits (scraperName, results) pairs.
+     * Returns a Flow that emits (scraperName, results) pairs. A scraper that found nothing or
+     * failed emits an empty list, so collectors know it finished.
      */
     fun executeScrapersStreaming(
         tmdbId: String,
@@ -777,6 +778,7 @@ class PluginManager @Inject constructor(
                 send(preferred to results)
                 return@channelFlow
             }
+            send(preferred to results)
             Log.d(TAG, "Preferred plugin ${preferred.name} returned nothing; running ${plan.others.size} other scrapers")
         } else {
             Log.d(TAG, "Streaming execution of ${plan.others.size} scrapers for $mediaType:$tmdbId")
@@ -818,14 +820,15 @@ class PluginManager @Inject constructor(
                 if (index > 0) {
                     kotlinx.coroutines.delay(index * 60L)
                 }
-                try {
-                    val results = executeScraperWithSingleFlight(scraper, tmdbId, mediaType, season, episode)
-                    if (results.isNotEmpty()) onResult(scraper, results)
+                val results = try {
+                    executeScraperWithSingleFlight(scraper, tmdbId, mediaType, season, episode)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Scraper ${scraper.name} failed in streaming: ${e.message}")
+                    emptyList()
                 }
+                onResult(scraper, results)
             }
         }
     }

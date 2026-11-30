@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="autoplay_wait_mode_title">Wait for</string>
+    <string name="autoplay_wait_mode_chosen">Chosen add-ons — play as soon as they answer</string>
+    <string name="autoplay_wait_mode_timer">A set time</string>
+    <string name="autoplay_wait_sources_title">Add-ons to wait for</string>
+    <string name="autoplay_wait_sources_all">All add-ons</string>
+    <string name="autoplay_wait_longest_title">Longest wait</string>
+</resources>

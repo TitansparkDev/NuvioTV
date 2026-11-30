@@ -5,6 +5,7 @@ import android.util.Log
 import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.network.safeApiCall
+import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.debrid.DebridStreamPresentation
 import com.nuvio.tv.core.debrid.LocalDebridAvailabilityService
 import com.nuvio.tv.core.plugin.PluginManager
@@ -12,6 +13,7 @@ import com.nuvio.tv.domain.model.pluginBingeGroup
 import com.nuvio.tv.core.plugin.resolvePluginSeasonEpisode
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.tmdb.TmdbService
+import com.nuvio.tv.core.usenet.BuiltInUsenetOrder
 import com.nuvio.tv.core.usenet.BuiltInUsenetService
 import com.nuvio.tv.core.usenet.UnplayableReleases
 import com.nuvio.tv.core.usenet.UsenetSourceConfiguration
@@ -35,15 +37,20 @@ import com.nuvio.tv.domain.model.StreamBehaviorHints
 import com.nuvio.tv.core.streams.supportsStreamResource
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
+import com.nuvio.tv.domain.repository.SOURCE_ANSWER_DEADLINE_MS
 import com.nuvio.tv.domain.repository.StreamRepository
+import com.nuvio.tv.domain.repository.StreamSearchProgress
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -75,7 +82,9 @@ class StreamRepositoryImpl @Inject constructor(
     private val builtInUsenetService: BuiltInUsenetService,
     private val serverStreams: ServerStreams
 ) : StreamRepository {
-    private val streamSearchSessions = StreamSearchSessionCache()
+    // Tests replace both to run a search on virtual time.
+    internal var streamSearchSessions = StreamSearchSessionCache()
+    internal var keystoreDispatcher: CoroutineDispatcher = Dispatchers.IO
     private val localPluginSearchPaused = MutableStateFlow(false)
 
     override fun setLocalPluginSearchPaused(paused: Boolean) {
@@ -92,6 +101,15 @@ class StreamRepositoryImpl @Inject constructor(
         val kind: StreamFailureKind,
         val detail: String
     )
+
+    /** What the search's jobs report to its single consumer, in the order it happened. */
+    private sealed interface SearchEvent {
+        class Results(val group: AddonStreams) : SearchEvent
+        class JobFinished(val source: String, val jobId: String) : SearchEvent
+        class DeadlinePassed(val source: String) : SearchEvent
+    }
+
+    private data class SourceJob(val source: String, val id: String)
 
     private data class StreamSourceConfigurationSnapshot(
         val profileId: Int,
@@ -132,7 +150,10 @@ class StreamRepositoryImpl @Inject constructor(
             streamSearchSessions.observe(
                 key = requestKey,
                 forceRefresh = forceRefresh
-            ) {
+            ) { progress ->
+                val hasCompatiblePlugins = !isNativeServerRequest &&
+                    sourceConfiguration.pluginsEnabled &&
+                    sourceConfiguration.enabledScrapers.any { scraper -> scraper.supportsType(type) }
                 fetchStreamsFromAllSources(
                     type = type,
                     videoId = videoId,
@@ -141,9 +162,7 @@ class StreamRepositoryImpl @Inject constructor(
                     addons = if (isNativeServerRequest) emptyList() else sourceConfiguration.addons,
                     debridSettings = sourceConfiguration.debridSettings,
                     usenetSources = if (isNativeServerRequest) UsenetSourceConfiguration() else sourceConfiguration.usenetSources,
-                    hasCompatiblePlugins = !isNativeServerRequest &&
-                        sourceConfiguration.pluginsEnabled &&
-                        sourceConfiguration.enabledScrapers.any { scraper -> scraper.supportsType(type) },
+                    pluginJobs = if (hasCompatiblePlugins) pluginJobs(sourceConfiguration, type) else emptyList(),
                     serverSources = if (continuePluginOnly) {
                         emptyList()
                     } else {
@@ -152,7 +171,8 @@ class StreamRepositoryImpl @Inject constructor(
                     priorityBingeGroup = priorityBingeGroup,
                     preferredPluginOnly = preferredPluginOnly,
                     continuePluginOnly = continuePluginOnly,
-                    contentId = contentId
+                    contentId = contentId,
+                    progress = progress
                 )
             }.map { result ->
                 // Cached results predate releases tried since: label and arrange them on every delivery.
@@ -225,7 +245,7 @@ class StreamRepositoryImpl @Inject constructor(
             val pluginRepositories = if (groupPluginsByRepository) pluginManager.repositories.first() else emptyList()
             val debridSettings = debridSettingsDataStore.settings.first()
             // Reading the sources decrypts them with the keystore: keep it off the collector's thread.
-            val usenetSources = withContext(Dispatchers.IO) { runCatching { usenetSourceSettings.read(profileId) } }
+            val usenetSources = withContext(keystoreDispatcher) { runCatching { usenetSourceSettings.read(profileId) } }
                 .getOrDefault(UsenetSourceConfiguration())
 
             if (profileManager.activeProfileId.value != profileId) continue
@@ -243,6 +263,29 @@ class StreamRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun searchProgress(
+        type: String,
+        videoId: String,
+        season: Int?,
+        episode: Int?
+    ): StateFlow<StreamSearchProgress>? = streamSearchSessions.progress(
+        profileManager.activeProfileId.value, type.lowercase(), videoId, season, episode
+    )
+
+    private fun pluginJobs(configuration: StreamSourceConfigurationSnapshot, type: String): List<SourceJob> {
+        val repositoriesById = configuration.pluginRepositories.associateBy { it.id }
+        return configuration.enabledScrapers
+            .filter { it.supportsType(type) }
+            .map {
+                SourceJob(
+                    it.pluginAddonName(configuration.groupPluginsByRepository, repositoriesById),
+                    pluginJobId(it)
+                )
+            }
+    }
+
+    private fun pluginJobId(scraper: ScraperInfo): String = "plugin:${scraper.id}"
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun fetchStreamsFromAllSources(
         type: String,
@@ -252,12 +295,13 @@ class StreamRepositoryImpl @Inject constructor(
         addons: List<Addon>,
         debridSettings: DebridSettings,
         usenetSources: UsenetSourceConfiguration,
-        hasCompatiblePlugins: Boolean,
+        pluginJobs: List<SourceJob>,
         serverSources: List<ServerStreamSource>,
         priorityBingeGroup: String?,
         preferredPluginOnly: Boolean,
         continuePluginOnly: Boolean,
-        contentId: String? = null
+        contentId: String? = null,
+        progress: StreamSearchProgressTracker
     ): Flow<NetworkResult<List<AddonStreams>>> = flow {
         emit(NetworkResult.Loading)
 
@@ -281,9 +325,39 @@ class StreamRepositoryImpl @Inject constructor(
             // Accumulate results as they arrive
             val accumulatedResults = mutableListOf<AddonStreams>()
 
+            // Progress lists the sources as autoplay will rank their streams. Sources outside
+            // the installed order keep their arrival order, so unanswered ones follow answered ones.
+            val addonJobs = streamAddons.mapIndexed { index, addon -> SourceJob(addon.displayName, "addon:$index") }
+            val serverJobs = serverSources.mapIndexed { index, source -> SourceJob(source.name, "server:$index") }
+            val usenetJob = SourceJob(BuiltInUsenetService.GROUP_NAME, "usenet")
+            val requestedJobs = listOfNotNull(usenetJob.takeIf { usenetSources.ready }) +
+                addonJobs + serverJobs + pluginJobs
+            val requestedNames = requestedJobs.map { it.source }.distinct()
+            val installedOrder = BuiltInUsenetOrder.sourceOrder(addons, usenetSources.addonsAbove)
+            val preferredNames = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.name }
+            fun rankedSources(): List<String> {
+                val answered = accumulatedResults.mapTo(mutableSetOf()) { it.addonName }
+                val waiting = requestedNames.filterNot { it in answered }
+                    .map { AddonStreams(addonName = it, addonLogo = null, streams = emptyList()) }
+                return StreamAutoPlaySelector
+                    .orderAddonStreams(accumulatedResults + waiting, installedOrder, preferredNames)
+                    .map { it.addonName }
+            }
+            progress.request(requestedJobs.map { it.source to it.id }, rankedSources())
+
             coroutineScope {
                 // Channel to receive results as they complete
-                val resultChannel = Channel<AddonStreams>(Channel.UNLIMITED)
+                val resultChannel = Channel<SearchEvent>(Channel.UNLIMITED)
+                fun finished(job: SourceJob) {
+                    resultChannel.trySend(SearchEvent.JobFinished(job.source, job.id))
+                }
+                // A deadline travels the same channel, so it never overtakes an answer already in it.
+                val deadlines = requestedNames.map { source ->
+                    launch {
+                        delay(SOURCE_ANSWER_DEADLINE_MS)
+                        resultChannel.trySend(SearchEvent.DeadlinePassed(source))
+                    }
+                }
                 
                 // Track number of pending jobs
                 val totalJobs = streamAddons.size + 2 + serverSources.size
@@ -293,7 +367,11 @@ class StreamRepositoryImpl @Inject constructor(
                     try {
                         if (!usenetSources.ready) return@launch
                         builtInUsenetService.search(usenetSources, type, videoId, season, episode, contentId).collect { result ->
-                            result.group?.let { resultChannel.send(it) }
+                            result.group?.let {
+                                resultChannel.send(SearchEvent.Results(it))
+                                // The first listed releases are this source's answer.
+                                finished(usenetJob)
+                            }
                             result.failure?.let {
                                 attemptedFailures += StreamAttemptFailure(BuiltInUsenetService.GROUP_NAME,
                                     StreamFailureKind.REQUEST_FAILED, it)
@@ -307,12 +385,13 @@ class StreamRepositoryImpl @Inject constructor(
                             StreamFailureKind.REQUEST_FAILED,
                             context.getString(com.nuvio.tv.R.string.stream_error_detail_addon_request_failed))
                     } finally {
+                        finished(usenetJob)
                         if (completedJobs.incrementAndGet() >= totalJobs) resultChannel.close()
                     }
                 }
 
                 // Launch addon jobs
-                streamAddons.forEach { addon ->
+                streamAddons.forEachIndexed { index, addon ->
                     launch {
                         try {
                             // Fork: time each addon's stream lookup. Measured around the
@@ -333,10 +412,12 @@ class StreamRepositoryImpl @Inject constructor(
                                             it.copy(addonName = addon.displayName, addonLogo = addon.logo)
                                         }
                                         resultChannel.send(
-                                            AddonStreams(
-                                                addonName = addon.displayName,
-                                                addonLogo = addon.logo,
-                                                streams = namedStreams
+                                            SearchEvent.Results(
+                                                AddonStreams(
+                                                    addonName = addon.displayName,
+                                                    addonLogo = addon.logo,
+                                                    streams = namedStreams
+                                                )
                                             )
                                         )
                                     } else {
@@ -347,10 +428,12 @@ class StreamRepositoryImpl @Inject constructor(
                                         )
                                         if (inlineStreams.isNotEmpty()) {
                                             resultChannel.send(
-                                                AddonStreams(
-                                                    addonName = addon.displayName,
-                                                    addonLogo = addon.logo,
-                                                    streams = inlineStreams
+                                                SearchEvent.Results(
+                                                    AddonStreams(
+                                                        addonName = addon.displayName,
+                                                        addonLogo = addon.logo,
+                                                        streams = inlineStreams
+                                                    )
                                                 )
                                             )
                                         } else {
@@ -372,6 +455,7 @@ class StreamRepositoryImpl @Inject constructor(
                                 detail = e.message ?: context.getString(com.nuvio.tv.R.string.stream_error_detail_addon_request_failed)
                             )
                         } finally {
+                            finished(addonJobs[index])
                             if (completedJobs.incrementAndGet() >= totalJobs) {
                                 resultChannel.close()
                             }
@@ -379,12 +463,14 @@ class StreamRepositoryImpl @Inject constructor(
                     }
                 }
 
-                serverSources.forEach { source ->
+                serverSources.forEachIndexed { index, source ->
                     launch {
                         try {
                             val streams = source.load()
                             if (streams.isNotEmpty()) {
-                                resultChannel.send(AddonStreams(addonName = source.name, addonLogo = null, streams = streams))
+                                resultChannel.send(SearchEvent.Results(
+                                    AddonStreams(addonName = source.name, addonLogo = null, streams = streams)
+                                ))
                             } else {
                                 attemptedFailures += StreamAttemptFailure(
                                     addonName = source.name,
@@ -400,6 +486,7 @@ class StreamRepositoryImpl @Inject constructor(
                                 detail = context.getString(e.serverFailure().messageRes())
                             )
                         } finally {
+                            finished(serverJobs[index])
                             if (completedJobs.incrementAndGet() >= totalJobs) {
                                 resultChannel.close()
                             }
@@ -409,7 +496,7 @@ class StreamRepositoryImpl @Inject constructor(
 
                 launch {
                     try {
-                        if (!hasCompatiblePlugins) return@launch
+                        if (pluginJobs.isEmpty()) return@launch
 
                         val tmdbId = tmdbService.ensureTmdbId(videoId, type)
                         Log.d(TAG, "Video ID: $videoId -> TMDB ID: $tmdbId (type: $type)")
@@ -450,6 +537,8 @@ class StreamRepositoryImpl @Inject constructor(
                         if (e is CancellationException) throw e
                         Log.e(TAG, "Plugin execution failed: ${e.message}")
                     } finally {
+                        // Covers scrapers the run skipped, and a run that ended before reaching them.
+                        pluginJobs.forEach(::finished)
                         if (completedJobs.incrementAndGet() >= totalJobs) {
                             resultChannel.close()
                         }
@@ -482,19 +571,23 @@ class StreamRepositoryImpl @Inject constructor(
                 while (!sourcesDone || activeChecks > 0 || pendingChecks.isNotEmpty()) {
                     select<Unit> {
                         if (!sourcesDone) resultChannel.onReceiveCatching { received ->
-                            val result = received.getOrNull()
-                            if (result == null) {
-                                sourcesDone = true
-                            } else {
-                                val checkingResult = localDebridAvailabilityService.markChecking(listOf(result)).firstOrNull() ?: result
-                                mergePresentedResult(accumulatedResults, checkingResult, debridSettings)
-                                emit(NetworkResult.Success(accumulatedResults.toList()))
-                                if (activeChecks < 2) {
-                                    scheduleAvailabilityCheck(checkingResult)
-                                } else {
-                                    pendingChecks[checkingResult.addonName] = StreamResultMerger.merge(
-                                        pendingChecks[checkingResult.addonName], checkingResult
-                                    )
+                            when (val event = received.getOrNull()) {
+                                null -> sourcesDone = true
+                                is SearchEvent.JobFinished -> progress.jobFinished(event.source, event.jobId)
+                                is SearchEvent.DeadlinePassed -> progress.finish(listOf(event.source))
+                                is SearchEvent.Results -> {
+                                    val result = event.group
+                                    val checkingResult = localDebridAvailabilityService.markChecking(listOf(result)).firstOrNull() ?: result
+                                    mergePresentedResult(accumulatedResults, checkingResult, debridSettings)
+                                    progress.reorder(rankedSources())
+                                    emit(NetworkResult.Success(accumulatedResults.toList()))
+                                    if (activeChecks < 2) {
+                                        scheduleAvailabilityCheck(checkingResult)
+                                    } else {
+                                        pendingChecks[checkingResult.addonName] = StreamResultMerger.merge(
+                                            pendingChecks[checkingResult.addonName], checkingResult
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -511,6 +604,8 @@ class StreamRepositoryImpl @Inject constructor(
                     }
                 }
                 availabilityResults.close()
+                // A running timer would otherwise hold the finished search open.
+                deadlines.forEach { it.cancel() }
             }
 
             // Emit final result (even if empty)
@@ -662,7 +757,7 @@ class StreamRepositoryImpl @Inject constructor(
         episode: Int?,
         priorityBingeGroup: String?,
         preferredPluginOnly: Boolean,
-        resultChannel: Channel<AddonStreams>
+        resultChannel: Channel<SearchEvent>
     ) {
         // Check if plugins are enabled
         if (!pluginManager.pluginsEnabled.first()) {
@@ -696,9 +791,12 @@ class StreamRepositoryImpl @Inject constructor(
                         addonLogo = null,
                         streams = results.map { result -> result.toPluginStream(scraper, addonName) }
                     )
-                    resultChannel.send(addonStreams)
+                    resultChannel.send(SearchEvent.Results(addonStreams))
                     Log.d(TAG, "Streamed ${results.size} results from ${scraper.name}")
                 }
+                resultChannel.send(SearchEvent.JobFinished(
+                    scraper.pluginAddonName(groupByRepository, repositoriesById), pluginJobId(scraper)
+                ))
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e

@@ -383,6 +383,9 @@ data class PlayerSettings(
     val streamAutoPlaySource: StreamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES,
     val streamAutoPlaySelectedAddons: Set<String> = emptySet(),
     val streamAutoPlaySelectedPlugins: Set<String> = emptySet(),
+    val streamAutoPlayWaitMode: AutoPlayWaitMode = AutoPlayWaitMode.CHOSEN_SOURCES,
+    /** Source names as the source chips show them; empty waits for every source in the search. */
+    val streamAutoPlayWaitSources: Set<String> = emptySet(),
     val streamAutoPlayRegex: String = "",
     val prefetchMovieOnDetails: Boolean = true,
     val prefetchEpisodeOnDetails: Boolean = true,
@@ -533,6 +536,11 @@ enum class StreamAutoPlayMode {
 
 enum class StreamAutoPlaySource {
     ALL_SOURCES, INSTALLED_ADDONS_ONLY, ENABLED_PLUGINS_ONLY
+}
+
+/** What autoplay waits for before it picks a stream. */
+enum class AutoPlayWaitMode {
+    CHOSEN_SOURCES, TIMER
 }
 
 enum class VodCacheSizeMode {
@@ -751,6 +759,8 @@ class PlayerSettingsDataStore @Inject constructor(
     private val streamAutoPlaySourceKey = stringPreferencesKey("stream_auto_play_source")
     private val streamAutoPlaySelectedAddonsKey = stringSetPreferencesKey("stream_auto_play_selected_addons")
     private val streamAutoPlaySelectedPluginsKey = stringSetPreferencesKey("stream_auto_play_selected_plugins")
+    private val streamAutoPlayWaitModeKey = stringPreferencesKey("stream_auto_play_wait_mode")
+    private val streamAutoPlayWaitSourcesKey = stringSetPreferencesKey("stream_auto_play_wait_sources")
     private val streamAutoPlayRegexKey = stringPreferencesKey("stream_auto_play_regex")
     private val prefetchMovieOnDetailsKey = booleanPreferencesKey("prefetch_movie_on_details")
     private val prefetchEpisodeOnDetailsKey = booleanPreferencesKey("prefetch_episode_on_details")
@@ -1201,6 +1211,10 @@ class PlayerSettingsDataStore @Inject constructor(
                 } ?: StreamAutoPlaySource.ALL_SOURCES,
                 streamAutoPlaySelectedAddons = prefs[streamAutoPlaySelectedAddonsKey] ?: emptySet(),
                 streamAutoPlaySelectedPlugins = prefs[streamAutoPlaySelectedPluginsKey] ?: emptySet(),
+                streamAutoPlayWaitMode = prefs[streamAutoPlayWaitModeKey]?.let {
+                    runCatching { AutoPlayWaitMode.valueOf(it) }.getOrDefault(AutoPlayWaitMode.CHOSEN_SOURCES)
+                } ?: AutoPlayWaitMode.CHOSEN_SOURCES,
+                streamAutoPlayWaitSources = prefs[streamAutoPlayWaitSourcesKey] ?: emptySet(),
                 streamAutoPlayRegex = prefs[streamAutoPlayRegexKey] ?: "",
                 postPlayRecommendationsEnabled = prefs[postPlayRecommendationsEnabledKey] ?: true,
                 postPlayMovieThresholdPercent = (prefs[postPlayMovieThresholdPercentKey]
@@ -1622,6 +1636,18 @@ class PlayerSettingsDataStore @Inject constructor(
     suspend fun setStreamAutoPlaySelectedPlugins(plugins: Set<String>) {
         store().edit { prefs ->
             prefs[streamAutoPlaySelectedPluginsKey] = plugins
+        }
+    }
+
+    suspend fun setStreamAutoPlayWaitMode(mode: AutoPlayWaitMode) {
+        store().edit { prefs ->
+            prefs[streamAutoPlayWaitModeKey] = mode.name
+        }
+    }
+
+    suspend fun setStreamAutoPlayWaitSources(sources: Set<String>) {
+        store().edit { prefs ->
+            prefs[streamAutoPlayWaitSourcesKey] = sources
         }
     }
 

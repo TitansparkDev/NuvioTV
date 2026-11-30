@@ -34,13 +34,16 @@ import com.nuvio.tv.core.torrent.TorrentSettings
 import com.nuvio.tv.core.torrent.TorrentSettingsData
 import com.nuvio.tv.core.torrent.TorrentState
 import com.nuvio.tv.data.local.VodCacheSizeMode
+import com.nuvio.tv.data.local.AutoPlayWaitMode
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
@@ -53,7 +56,8 @@ class PlaybackSettingsViewModel @Inject constructor(
     private val pluginManager: PluginManager,
     private val torrentSettings: TorrentSettings,
     private val torrentService: TorrentService,
-    private val usenetSourceSettings: com.nuvio.tv.core.usenet.UsenetSourceSettings
+    private val usenetSourceSettings: com.nuvio.tv.core.usenet.UsenetSourceSettings,
+    private val serverRepository: com.nuvio.tv.data.mediaserver.ServerRepository
 ) : ViewModel() {
 
     val playerSettings: Flow<PlayerSettings> = playerSettingsDataStore.playerSettings
@@ -97,6 +101,28 @@ class PlaybackSettingsViewModel @Inject constructor(
             scrapers.filter { it.enabled }.map { it.name }.distinct().sorted()
         }
     }
+
+    /** Every source autoplay can wait for, named as streams and source chips name it. */
+    val autoPlayWaitSourceNames: Flow<List<String>> = combine(
+        installedAddonNames,
+        // Plugins grouped by repository show under the repository's name.
+        combine(
+            pluginManager.pluginsEnabled,
+            pluginManager.scrapers,
+            pluginManager.groupStreamsByRepository,
+            pluginManager.repositories
+        ) { pluginsEnabled, scrapers, groupByRepository, repositories ->
+            if (!pluginsEnabled) return@combine emptyList()
+            val repositoryNames = repositories.associate { it.id to it.name }
+            scrapers.filter { it.enabled }.map { scraper ->
+                repositoryNames[scraper.repositoryId]?.takeIf { groupByRepository && it.isNotBlank() } ?: scraper.name
+            }
+        },
+        // enabledConnections() loads the profile's servers first; keep that off the main thread.
+        serverRepository.uiState
+            .map { serverRepository.enabledConnections().map(serverRepository::sourceLabel) }
+            .flowOn(Dispatchers.IO)
+    ) { addons, plugins, servers -> (addons + plugins + servers).distinct().sorted() }
 
     suspend fun setPlayerPreference(preference: PlayerPreference) {
         playerSettingsDataStore.setPlayerPreference(preference)
@@ -553,6 +579,14 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setStreamAutoPlaySource(source: StreamAutoPlaySource) {
         playerSettingsDataStore.setStreamAutoPlaySource(source)
+    }
+
+    suspend fun setStreamAutoPlayWaitMode(mode: AutoPlayWaitMode) {
+        playerSettingsDataStore.setStreamAutoPlayWaitMode(mode)
+    }
+
+    suspend fun setStreamAutoPlayWaitSources(sources: Set<String>) {
+        playerSettingsDataStore.setStreamAutoPlayWaitSources(sources)
     }
 
     suspend fun setStreamAutoPlaySelectedAddons(addons: Set<String>) {
