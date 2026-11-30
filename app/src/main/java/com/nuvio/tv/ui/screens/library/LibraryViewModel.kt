@@ -368,7 +368,11 @@ class LibraryViewModel @Inject constructor(
                 )
             }
             runCatching {
-                cloudLibraryRepository.refresh()
+                cloudLibraryRepository.refresh(
+                    onCached = { cached ->
+                        _uiState.update { state -> state.copy(cloudLibrary = cached).withVisibleCloudItems() }
+                    }
+                )
             }.onSuccess { refreshed ->
                 _uiState.update { state ->
                     state.copy(cloudLibrary = refreshed).withVisibleCloudItems()

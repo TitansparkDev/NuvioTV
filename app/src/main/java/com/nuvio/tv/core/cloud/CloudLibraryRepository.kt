@@ -6,22 +6,33 @@ import com.nuvio.tv.core.debrid.DebridProviderCapability
 import com.nuvio.tv.core.debrid.DebridProviders
 import com.nuvio.tv.core.debrid.DebridServiceCredential
 import com.nuvio.tv.core.debrid.supports
+import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 
 @Singleton
 class CloudLibraryRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dataStore: DebridSettingsDataStore,
+    private val profileManager: ProfileManager,
+    private val cacheStore: CloudLibraryCacheStore,
     torboxApi: TorboxCloudLibraryProviderApi,
     premiumizeApi: PremiumizeCloudLibraryProviderApi
 ) {
     private val providerApis: List<CloudLibraryProviderApi> = listOf(torboxApi, premiumizeApi)
 
-    suspend fun refresh(): CloudLibraryUiState {
+    /**
+     * Fetches every connected provider's list. When a recent list is cached, [onCached] receives it
+     * first so the screen can show it while this call keeps fetching. A provider that fails keeps
+     * its cached items next to its error.
+     */
+    suspend fun refresh(onCached: (CloudLibraryUiState) -> Unit = {}): CloudLibraryUiState {
+        val profileId = profileManager.activeProfileId.value
         val settings = dataStore.settings.first()
         if (!settings.cloudLibraryEnabled) {
             return CloudLibraryUiState(isLoaded = true, isEnabled = false)
@@ -29,6 +40,26 @@ class CloudLibraryRepository @Inject constructor(
 
         val credentials = DebridProviders.configuredServices(settings)
             .filter { credential -> credential.provider.supports(DebridProviderCapability.CloudLibrary) }
+
+        val cached = credentials.associate { credential ->
+            credential.provider.id to cacheStore.load(profileId, credential.provider, credential.apiKey)
+        }
+        if (cached.values.any { it != null }) {
+            onCached(
+                CloudLibraryUiState(
+                    isLoaded = true,
+                    isEnabled = true,
+                    isRefreshing = true,
+                    providers = credentials.map { credential ->
+                        CloudLibraryProviderState(
+                            provider = credential.provider,
+                            isLoading = true,
+                            items = cached[credential.provider.id].orEmpty()
+                        )
+                    }
+                )
+            )
+        }
 
         val providerStates = credentials.map { credential ->
             val api = providerApis.firstOrNull { it.provider.id == credential.provider.id }
@@ -42,9 +73,14 @@ class CloudLibraryRepository @Inject constructor(
                 )
             }
 
-            api.listItems(credential.apiKey)
+            val result = api.listItems(credential.apiKey)
+            // The provider APIs also catch cancellation. A cancelled refresh (the account changed)
+            // must not hand the old account's cached list back to the screen.
+            currentCoroutineContext().ensureActive()
+            result
                 .fold(
                     onSuccess = { items ->
+                        cacheStore.save(profileId, credential.provider, credential.apiKey, items)
                         CloudLibraryProviderState(
                             provider = credential.provider,
                             items = items
@@ -53,7 +89,8 @@ class CloudLibraryRepository @Inject constructor(
                     onFailure = { error ->
                         CloudLibraryProviderState(
                             provider = credential.provider,
-                            errorMessage = error.message
+                            errorMessage = error.message,
+                            items = cached[credential.provider.id].orEmpty()
                         )
                     }
                 )
