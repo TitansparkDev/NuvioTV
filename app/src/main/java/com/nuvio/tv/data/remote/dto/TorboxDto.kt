@@ -16,7 +16,8 @@ data class TorboxCreateTorrentDataDto(
     @Json(name = "torrent_id") val torrentId: Int? = null,
     @Json(name = "id") val id: Int? = null,
     @Json(name = "hash") val hash: String? = null,
-    @Json(name = "auth_id") val authId: String? = null
+    @Json(name = "auth_id") val authId: String? = null,
+    @Json(name = "files") val files: List<TorboxTorrentFileDto>? = null
 ) {
     fun resolvedTorrentId(): Int? = torrentId ?: id
 }
@@ -76,7 +77,15 @@ data class TorboxCheckCachedRequestDto(
 data class TorboxCachedItemDto(
     @Json(name = "name") val name: String? = null,
     @Json(name = "size") val size: Long? = null,
-    @Json(name = "hash") val hash: String? = null
+    @Json(name = "hash") val hash: String? = null,
+    /** Present when `checkcached` is asked with `list_files=true`. */
+    @Json(name = "files") val files: List<TorboxTorrentFileDto>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TorboxControlTorrentRequestDto(
+    @Json(name = "torrent_id") val torrentId: Int,
+    @Json(name = "operation") val operation: String
 )
 
 @JsonClass(generateAdapter = true)

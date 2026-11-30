@@ -349,7 +349,8 @@ object NetworkModule {
     ): Retrofit =
         Retrofit.Builder()
             .baseUrl("https://api.torbox.app/")
-            .client(okHttpClient)
+            // A stalled TorBox call must not hold up playback for the shared client's full timeouts.
+            .client(okHttpClient.newBuilder().callTimeout(15, TimeUnit.SECONDS).build())
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
 

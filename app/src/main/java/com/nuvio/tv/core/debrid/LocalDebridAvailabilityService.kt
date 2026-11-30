@@ -61,11 +61,16 @@ class LocalDebridAvailabilityService @Inject constructor(
             val hash = stream.localAvailabilityHash() ?: return@updateAvailabilityStatus stream
             if (stream.debridCacheStatus?.state in FINAL_CACHE_STATES) return@updateAvailabilityStatus stream
             val cachedItem = cached[hash]
+            val state = when {
+                cachedItem != null -> StreamDebridCacheState.CACHED
+                hash in cached.unknownHashes -> StreamDebridCacheState.UNKNOWN
+                else -> StreamDebridCacheState.NOT_CACHED
+            }
             stream.copy(
                 debridCacheStatus = StreamDebridCacheStatus(
                     providerId = account.provider.id,
                     providerName = account.provider.displayName,
-                    state = if (cachedItem == null) StreamDebridCacheState.NOT_CACHED else StreamDebridCacheState.CACHED,
+                    state = state,
                     cachedName = cachedItem?.name,
                     cachedSize = cachedItem?.size
                 )

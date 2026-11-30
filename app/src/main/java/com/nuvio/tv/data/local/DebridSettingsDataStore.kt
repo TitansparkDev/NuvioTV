@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.local
 
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -22,11 +23,29 @@ import com.nuvio.tv.domain.model.DebridStreamSortMode
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
 import com.nuvio.tv.domain.model.normalizeDebridInstantPlaybackPreparationLimit
 import com.nuvio.tv.domain.model.normalizeDebridStreamMaxResults
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val DEFAULT_INSTANT_PLAYBACK_PREPARATION_LIMIT = 1
+
+private val instantPlaybackPreparationLimitKey = intPreferencesKey("instant_playback_preparation_limit")
+private val migrationInstantPrepDefaultDoneKey = booleanPreferencesKey("migration_instant_prep_default_done")
+
+/** Moves a profile that was not preparing any link to the new default, once. A chosen count is kept. */
+internal fun applyInstantPreparationDefaultMigration(prefs: MutablePreferences) {
+    if (prefs[migrationInstantPrepDefaultDoneKey] == true) return
+    if ((prefs[instantPlaybackPreparationLimitKey] ?: 0) <= 0) {
+        prefs[instantPlaybackPreparationLimitKey] = DEFAULT_INSTANT_PLAYBACK_PREPARATION_LIMIT
+    }
+    prefs[migrationInstantPrepDefaultDoneKey] = true
+}
 
 @Singleton
 class DebridSettingsDataStore @Inject constructor(
@@ -48,7 +67,6 @@ class DebridSettingsDataStore @Inject constructor(
     private val premiumizeApiKeyKey = stringPreferencesKey("premiumize_api_key")
     private val realDebridApiKeyKey = stringPreferencesKey("real_debrid_api_key")
     private val preferredResolverProviderIdKey = stringPreferencesKey("preferred_resolver_provider_id")
-    private val instantPlaybackPreparationLimitKey = intPreferencesKey("instant_playback_preparation_limit")
     private val streamMaxResultsKey = intPreferencesKey("stream_max_results")
     private val streamSortModeKey = stringPreferencesKey("stream_sort_mode")
     private val streamMinimumQualityKey = stringPreferencesKey("stream_minimum_quality")
@@ -88,7 +106,7 @@ class DebridSettingsDataStore @Inject constructor(
                     realDebridApiKey = prefs[realDebridApiKeyKey] ?: ""
                 ),
                 instantPlaybackPreparationLimit = normalizeDebridInstantPlaybackPreparationLimit(
-                    prefs[instantPlaybackPreparationLimitKey] ?: 0
+                    prefs[instantPlaybackPreparationLimitKey] ?: DEFAULT_INSTANT_PLAYBACK_PREPARATION_LIMIT
                 ),
                 streamMaxResults = normalizeDebridStreamMaxResults(prefs[streamMaxResultsKey] ?: 0),
                 streamSortMode = streamSortMode,
@@ -114,6 +132,14 @@ class DebridSettingsDataStore @Inject constructor(
                 streamDescriptionTemplate = prefs[streamDescriptionTemplateKey]
                     ?: DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE
             )
+        }
+    }
+
+    init {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            profileManager.activeProfileId.collect { pid ->
+                store(pid).edit { applyInstantPreparationDefaultMigration(it) }
+            }
         }
     }
 
@@ -163,6 +189,7 @@ class DebridSettingsDataStore @Inject constructor(
     suspend fun setInstantPlaybackPreparationLimit(limit: Int) {
         store().edit {
             it[instantPlaybackPreparationLimitKey] = normalizeDebridInstantPlaybackPreparationLimit(limit)
+            it[migrationInstantPrepDefaultDoneKey] = true
         }
     }
 
