@@ -503,6 +503,22 @@ class TorboxDirectDebridResolverTest {
     }
 
     @Test
+    fun `a delivery link the resolver handed out names the file to renew`() = runTest {
+        val api = cachedApi(pmrFiles)
+        val resolver = directResolver(api)
+
+        val result = resolver.resolve(episodeStream(2), season = 1, episode = 2) as DirectDebridResolveResult.Success
+        val identity = requireNotNull(resolver.identityOfDeliveryUrl(result.url))
+
+        assertEquals(DebridProviders.TORBOX_ID, identity.provider)
+        assertEquals(1, identity.season)
+        assertEquals(2, identity.episode)
+        assertEquals(result.filename, identity.filename)
+        assertTrue(identity.infoHash.isNotBlank())
+        assertNull(resolver.identityOfDeliveryUrl("https://addon.example/stream.mkv"))
+    }
+
+    @Test
     fun `renew asks only for a new link when the index knows the file`() = runTest {
         val api = cachedApi(pmrFiles).apply { linkUrlFor = { fileId -> linkSuccess("file-$fileId-v1.mkv") } }
         val resolver = directResolver(api)

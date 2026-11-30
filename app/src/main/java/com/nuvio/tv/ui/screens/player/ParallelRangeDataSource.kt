@@ -54,6 +54,13 @@ internal object HostConnectionLimits {
     @Synchronized internal fun clearForTests() = entries.clear()
 }
 
+/**
+ * A range request the host rejected with 403 or 410: the link stopped being accepted partway
+ * through, which silent source recovery can replace. The HTTP response stays in the cause chain.
+ */
+internal class RangeLinkRejectedException(val status: Int, cause: Throwable) :
+    IOException("Range request rejected with HTTP $status", cause)
+
 @UnstableApi
 internal class ParallelRangeDataSource(
     private val upstreamFactory: OkHttpDataSource.Factory,
@@ -69,7 +76,10 @@ internal class ParallelRangeDataSource(
 
     private val allowContinuationReopen: Boolean = true,
     /** The headers [upstreamFactory] sends with every request; a warmed window must match them. */
-    private val requestHeaders: Map<String, String> = emptyMap()
+    private val requestHeaders: Map<String, String> = emptyMap(),
+    /** Reads the resource over one connection, for a source whose host rejected the link. */
+    private val singleConnection: Boolean = false,
+    private val retryAfterSleep: (Long) -> Unit = { Thread.sleep(it) }
 ) : DataSource, androidx.media3.common.ByteBufferDataReader {
 
     companion object {
@@ -146,6 +156,9 @@ internal class ParallelRangeDataSource(
 
         private const val ESCALATE_AFTER_MS = 2_000L
         private const val ESCALATE_POLL_EXTENSION_MS = 3_000L
+
+        /** The longest Retry-After an open waits for before its one retry. */
+        private const val MAX_RETRY_AFTER_OPEN_WAIT_MS = 5_000L
 
         private const val RATE_LIMIT_MAX_BACKOFF_RETRIES = 3
         private const val RATE_LIMIT_BACKOFF_BASE_MS = 500L
@@ -633,6 +646,8 @@ internal class ParallelRangeDataSource(
             return openLength
         }
 
+        if (singleConnection) return openSingleConnection(dataSpec)
+
         val wasClosed = closed.get()
         val isReopen = !wasClosed &&
                        fallbackSource == null &&
@@ -747,7 +762,7 @@ internal class ParallelRangeDataSource(
             BOOTSTRAP_READ_BYTES
         }
         try {
-            probeSource.open(dataSpec.buildUpon().setLength(boundedProbeLength).build())
+            openHonouringRetryAfter(probeSource, dataSpec.buildUpon().setLength(boundedProbeLength).build())
             diagProbeOpenMs = SystemClock.uptimeMillis() - diagOpenStartMs
             resolvedUri = probeSource.uri
             onResolvedUri(resolvedUri)
@@ -845,6 +860,66 @@ internal class ParallelRangeDataSource(
         }
 
         return openLength
+    }
+
+    private fun openSingleConnection(dataSpec: DataSpec): Long {
+        closed.set(false)
+        resetLocalReadState()
+        fallbackSource?.close()
+        fallbackSource = null
+
+        val source = upstreamFactory.createDataSource()
+        transferListeners.forEach { source.addTransferListener(it) }
+        val openLength = try {
+            openHonouringRetryAfter(source, dataSpec)
+        } catch (e: Exception) {
+            try { source.close() } catch (_: Exception) {}
+            throw e
+        }
+        fallbackSource = source
+        resolvedUri = source.uri
+        onResolvedUri(resolvedUri)
+        position = dataSpec.position
+        totalFileLength = if (openLength != C.LENGTH_UNSET.toLong()) position + openLength else openLength
+        bytesRemaining = openLength
+        Log.i(TAG, "Single connection, file=${totalFileLength / 1024 / 1024}MB, from $position")
+        return openLength
+    }
+
+    /** Opens [spec], waiting out one short Retry-After from a rate-limiting host. */
+    private fun openHonouringRetryAfter(source: DataSource, spec: DataSpec): Long {
+        val waitMs = try {
+            return source.open(spec)
+        } catch (e: IOException) {
+            shortRetryAfterMs(e) ?: throw e
+        }
+        try { source.close() } catch (_: Exception) {}
+        Log.w(TAG, "Rate-limited on open; retrying once after ${waitMs}ms")
+        try {
+            retryAfterSleep(waitMs)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while waiting to retry")
+        }
+        return source.open(spec)
+    }
+
+    private fun shortRetryAfterMs(error: IOException): Long? {
+        val rateLimit = error.findRateLimitException() ?: return null
+        val header = rateLimit.headerFields.entries
+            .firstOrNull { it.key?.equals("Retry-After", ignoreCase = true) == true }
+            ?.value?.firstOrNull()?.trim()
+        return ParallelRangeRetryAfter.parseHeaderMs(header)?.takeIf { it <= MAX_RETRY_AFTER_OPEN_WAIT_MS }
+    }
+
+    /** What a read throws when a chunk could not be downloaded. */
+    private fun chunkFailure(chunkIndex: Long, cause: Exception): IOException {
+        val rejected = generateSequence<Throwable>(cause) { it.cause }
+            .take(8)
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull { it.responseCode == 403 || it.responseCode == 410 }
+            ?: return IOException("Failed to download chunk $chunkIndex", cause)
+        return RangeLinkRejectedException(rejected.responseCode, cause)
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -945,7 +1020,7 @@ internal class ParallelRangeDataSource(
                         }
                     }
                 }
-                throw IOException("Failed to download chunk $chunkIndex", e)
+                throw chunkFailure(chunkIndex, e)
             }
             currentChunkIndex = chunkIndex
             currentChunkReadOffset = (position % chunkSize).toInt()
@@ -1705,7 +1780,7 @@ internal class ParallelRangeDataSource(
                         }
                     }
                 }
-                throw IOException("Failed to download chunk $chunkIndex", e)
+                throw chunkFailure(chunkIndex, e)
             }
             currentChunkIndex = chunkIndex
             currentChunkReadOffset = (position % chunkSize).toInt()
@@ -1776,7 +1851,8 @@ internal class ParallelRangeDataSource(
         private val shouldAllowBackgroundPrefetch: () -> Boolean = { true },
         private val onResolvedUri: (Uri?) -> Unit = {},
         private val allowContinuationReopen: Boolean = true,
-        private val requestHeaders: Map<String, String> = emptyMap()
+        private val requestHeaders: Map<String, String> = emptyMap(),
+        private val singleConnection: Boolean = false
     ) : DataSource.Factory {
         @Volatile
         private var startupBootstrapCache: BootstrapCacheEntry? = null
@@ -1796,6 +1872,7 @@ internal class ParallelRangeDataSource(
                 onResolvedUri = onResolvedUri,
                 allowContinuationReopen = allowContinuationReopen,
                 requestHeaders = requestHeaders,
+                singleConnection = singleConnection,
                 consumeBootstrapCache = { dataSpec ->
                     val cached = startupBootstrapCache ?: return@ParallelRangeDataSource null
                     val isFresh = SystemClock.uptimeMillis() - cached.createdAtUptimeMs <= 15_000L
@@ -1889,6 +1966,17 @@ internal object PrefetchWindowStore {
         }
         Log.i(TAG, "PREFETCH_WINDOW tail hit pos=$position start=${cached.startPosition}")
         return cached
+    }
+
+    /** Drops every window requested from, or served by, one of [urls]. */
+    fun evict(urls: Set<String>) {
+        listOf(headEntries, tailEntries).forEach { entries ->
+            synchronized(entries) {
+                entries.values.removeAll { entry ->
+                    entry.requestUri.toString() in urls || entry.resolvedUri?.toString() in urls
+                }
+            }
+        }
     }
 
     @VisibleForTesting

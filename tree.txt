@@ -1089,6 +1089,7 @@ app/src/main/java/com/nuvio/tv/ui/screens/player/SafeMediaSessionPlayer.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/SkipIntroButton.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/SkipIntroVisibilityRules.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/SourceFallbackHandoff.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/SourceRecoveryPolicy.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/StreamComponents.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/StreamInfoOverlay.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/StreamRedirectReporting.kt
@@ -2014,6 +2015,7 @@ app/src/test/java/com/nuvio/tv/ui/screens/player/SidecarCueOrderingTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/SkipIntroVisibilityRulesTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/SourceFallbackHandoffTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/SourceFallbackTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/SourceRecoveryPolicyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/StillWatchingGatingTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/StreamAudioDelayTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/StreamFilenameFromUrlTest.kt

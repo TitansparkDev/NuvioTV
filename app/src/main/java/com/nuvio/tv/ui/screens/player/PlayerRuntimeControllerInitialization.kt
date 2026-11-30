@@ -199,6 +199,7 @@ internal fun PlayerRuntimeController.initializePlayer(
         _uiState.update { it.copy(error = context.getString(R.string.player_error_no_stream_url), showLoadingOverlay = false) }
         return
     }
+    trackRecoverySource()
     mpvMediaLoadPrepared = false
     styledSubtitles.clear()
     val afrPreflightToken = afrPreflightGate.token()
@@ -1589,6 +1590,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                             return
                         }
 
+                        // A reused, warmed or debrid link that failed is replaced silently before the
+                        // handling below. When no fresh link can be had, the error comes back here.
+                        val listener: Player.Listener = this
+                        if (trySourceRecovery(SourceRecoveryPolicy.failureOf(error)) { listener.onPlayerError(error) }) return
+
                         // Error handlers: DV codec failures, audio decoder issues, codec state errors.
                         if (error.isDolbyVisionDecoderFailure() && !isMapDv7ToHevcActiveForCurrentPlayback) {
                             // Manual Convert-to-DV8.1 mode 2 failed to decode: try
@@ -2853,6 +2859,7 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
     }
 
     // Both ExoPlayer first-frame paths (rendered and tunneled) end up here.
+    noteSourceRecovered()
     PlaybackStartTrace.mark(StartPhase.FIRST_FRAME)
     val clickToFirstFrameMs = launchStartedAtElapsedMs
         ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }

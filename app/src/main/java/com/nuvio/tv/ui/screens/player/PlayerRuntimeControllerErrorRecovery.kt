@@ -7,14 +7,22 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import com.nuvio.tv.R
+import com.nuvio.tv.core.debrid.DirectDebridIdentity
+import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartEntry
+import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.streams.PlaybackWarmupStore
 import com.nuvio.tv.core.player.usenetFailureExplanation
 import com.nuvio.tv.core.player.usenetFailureKind
 import com.nuvio.tv.core.util.findCause
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val MAX_STARTUP_AUTO_RETRIES = 2
 private const val MAX_AUTO_RETRIES = 2
@@ -482,6 +490,227 @@ internal fun PlayerRuntimeController.tryDv7HevcFallback(
         reinitializeCurrentStream(startPaused = paused)
     }
     return true
+}
+
+private const val RENEW_LINK_TIMEOUT_MS = 20_000L
+private const val DEAD_LINK_SEARCH_TIMEOUT_MS = 15_000L
+
+/** Starts tracking the link about to be opened. A rebuild on the same link keeps what is known. */
+internal fun PlayerRuntimeController.trackRecoverySource() {
+    val url = currentStreamUrl
+    if (recoverySource?.url == url) return
+    recoverySource = RecoverySource(
+        url = url,
+        reused = url == linkCacheSourceUrl,
+        warmed = PlaybackWarmupStore.isWarmed(url, PlayerMediaSourceFactory.sanitizeHeaders(currentHeaders)),
+        debridIdentity = directDebridResolver.identityOfDeliveryUrl(url)
+    )
+}
+
+/** Called as a first frame is recorded, before the start trace finishes on it. */
+internal fun PlayerRuntimeController.noteSourceRecovered() {
+    val source = recoverySource?.takeIf { it.awaitingRecoveredFrame } ?: return
+    source.awaitingRecoveredFrame = false
+    PlaybackStartTrace.mark(StartPhase.RECOVERED)
+}
+
+/**
+ * Replaces a failed reused, warmed or debrid link without showing an error, as
+ * [SourceRecoveryPolicy] decides. Returns true when it took the error over; [onUnrecovered] then
+ * runs the rest of the error handling if no fresh link could be had.
+ */
+internal fun PlayerRuntimeController.trySourceRecovery(
+    failure: SourceFailure,
+    onUnrecovered: () -> Unit
+): Boolean {
+    val url = currentStreamUrl
+    val source = recoverySource?.takeIf { it.url == url } ?: return false
+    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
+    // Local engines (torrent, Usenet) recover their own sources.
+    if (PlayerMediaSourceFactory.isLoopbackUrl(url) || com.nuvio.tv.core.usenet.UsenetSidecar.isSessionUrl(url)) {
+        return false
+    }
+
+    val shownNow = hasRenderedFirstFrame && !tunneledFirstFrameAssumed
+    if (shownNow) source.hasShownVideo = true
+    // mpv drops its position when a file ends in an error, so the last one shown stands in.
+    val resumePositionMs = currentPlaybackPositionMs()?.takeIf { it > 0L } ?: source.lastShownPositionMs
+    // Before the player has a position, the one it was about to resume from counts. An unknown
+    // position counts as unchanged, so it cannot allow another recovery.
+    val positionMs = resumePositionMs.takeIf { it > 0L }
+        ?: _uiState.value.pendingSeekPosition
+        ?: pendingResumeProgress?.position?.takeIf { it > 0L }
+        ?: source.lastRecoveryPositionMs
+        ?: 0L
+    val action = SourceRecoveryPolicy.decide(
+        error = failure,
+        origin = source.origin,
+        positionMs = positionMs,
+        lastRecoveryPositionMs = source.lastRecoveryPositionMs,
+        attempt = RecoveryAttempt(
+            firstFrameRendered = source.hasShownVideo,
+            alreadySearched = source.searched,
+            torboxRefreshPending = !shownNow &&
+                failure.httpStatus in PREPARED_LINK_REJECTED_STATUSES &&
+                directDebridResolver.hasPreparedTorboxDeliveryUrl(url)
+        )
+    )
+    if (action == RecoveryAction.NONE) return false
+
+    Log.w(
+        PlayerRuntimeController.TAG,
+        "Source recovery: $action after status=${failure.httpStatus} kind=${failure.kind} at ${positionMs}ms"
+    )
+    // None of these may act on the failed link while it is being replaced.
+    cancelFirstFrameWatchdog()
+    cancelStallWatchdog()
+    cancelStableProgressReset()
+    sourceStartupTimeoutJob?.cancel()
+    endDetectionArmed = false
+    mpvEofSeenClear = false
+    errorRetryJob?.cancel()
+
+    if (action == RecoveryAction.SEARCH_ONCE) {
+        source.searched = true
+        searchOnceForDeadReusedLink(url)
+    } else {
+        source.lastRecoveryPositionMs = positionMs
+        // A start that is already being timed keeps its trace; later in playback this opens one.
+        PlaybackStartTrace.beginIfIdle(StartEntry.OTHER)
+        recoverSource(source, action, failure, resumePositionMs, onUnrecovered)
+    }
+    return true
+}
+
+private fun PlayerRuntimeController.recoverSource(
+    source: RecoverySource,
+    action: RecoveryAction,
+    failure: SourceFailure,
+    resumePositionMs: Long,
+    onUnrecovered: () -> Unit
+) {
+    val failedUrl = source.url
+    val failedHeaders = currentHeaders
+    val live = _uiState.value.isLive
+
+    errorRetryJob = scope.launch {
+        showRecoveryOverlay()
+        evictWarmedLink(failedUrl, failedHeaders)
+        failure.retryAfterMs?.let { delay(it.coerceAtMost(SourceRecoveryPolicy.MAX_RETRY_AFTER_MS)) }
+
+        val freshUrl = if (action == RecoveryAction.RENEW_DEBRID) {
+            source.debridIdentity?.let { renewDebridLink(it) }
+        } else {
+            // The same URL: the add-on or host hands out a new delivery link behind it.
+            failedUrl
+        }
+        if (currentStreamUrl != failedUrl) return@launch
+        if (freshUrl == null) {
+            Log.w(PlayerRuntimeController.TAG, "Source recovery got no fresh link; using the existing error handling")
+            onUnrecovered()
+            return@launch
+        }
+
+        if (freshUrl != failedUrl) {
+            val request = PlayerMediaSourceFactory.normalizePlaybackRequest(freshUrl, failedHeaders)
+            currentStreamUrl = request.url
+            currentHeaders = request.headers
+            source.url = request.url
+            if (linkCacheSourceUrl == failedUrl) linkCacheSourceUrl = request.url
+            if (autoSelectedSourceUrl == failedUrl) autoSelectedSourceUrl = request.url
+            _uiState.update { it.copy(currentStreamUrl = request.url) }
+        }
+        mediaSourceFactory.useSingleConnectionFor(currentStreamUrl)
+        source.awaitingRecoveredFrame = true
+        // Read now, so a pause pressed while the link was being fetched is kept.
+        val paused = userPausedManually
+
+        // Cancels this job, so nothing after it may suspend.
+        releasePlayer(flushPlaybackState = false)
+        if (resumePositionMs > 0L && !live) {
+            pendingResumeProgress = null
+            _uiState.update { it.copy(pendingSeekPosition = resumePositionMs) }
+        }
+        reinitializeCurrentStream(startPaused = paused)
+    }
+}
+
+private suspend fun PlayerRuntimeController.renewDebridLink(identity: DirectDebridIdentity): String? {
+    val result = try {
+        withTimeoutOrNull(RENEW_LINK_TIMEOUT_MS) { directDebridResolver.renew(identity) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // Only the type: the message of a failed request can carry its URL.
+        Log.w(PlayerRuntimeController.TAG, "Debrid link renewal failed: ${e.javaClass.simpleName}")
+        null
+    }
+    return (result as? DirectDebridResolveResult.Success)?.url
+}
+
+/** Forgets everything held for [url] ahead of the network, so the next open asks the host again. */
+private fun evictWarmedLink(url: String, headers: Map<String, String>) {
+    val sanitized = PlayerMediaSourceFactory.sanitizeHeaders(headers)
+    val warmedUrl = PlaybackWarmupStore.effectiveUrl(url, sanitized)
+    PlaybackWarmupStore.invalidate(url, sanitized)
+    PrefetchWindowStore.evict(setOf(url, warmedUrl))
+    // It also remembers where the failed link redirected to.
+    ParallelRangeDataSource.releaseRetainedSession()
+}
+
+/**
+ * A reused link that never showed video is dropped, and the best of one new source search plays
+ * instead. With nothing to pick, the sources panel opens.
+ */
+private fun PlayerRuntimeController.searchOnceForDeadReusedLink(failedUrl: String) {
+    // This is the refetch of this link; the expired-link refresh must not search for it again.
+    linkCacheSourceUrl = null
+    linkRefreshAttemptedUrl = failedUrl
+    val failedHeaders = currentHeaders
+    val season = currentSeason
+    val episode = currentEpisode
+
+    errorRetryJob = scope.launch {
+        showRecoveryOverlay()
+        evictWarmedLink(failedUrl, failedHeaders)
+        streamCacheKey?.let { streamLinkCacheDataStore.remove(it) }
+        loadSourceStreams(forceRefresh = true)
+        // A slow add-on does not hold playback back: what has answered by then is chosen from.
+        sourceStreamsJob?.let { search -> withTimeoutOrNull(DEAD_LINK_SEARCH_TIMEOUT_MS) { search.join() } }
+
+        val settings = playerSettingsDataStore.playerSettings.first()
+        val videoId = currentVideoId ?: contentId
+        val installedAddonNames = videoId?.let { id -> streamAddonsFor(id).map { it.displayName }.toSet() }.orEmpty()
+        val candidate = nextSourceFallbackCandidate(
+            streams = _uiState.value.sourceAllStreams,
+            settings = settings,
+            installedAddonNames = installedAddonNames,
+            triedKeys = setOf("url:$failedUrl"),
+            failedAddonName = null,
+            failedInfoHash = null
+        )
+        val playable = candidate?.let { found ->
+            // A debrid link is asked for anew; a prepared or cached one may be the dead one.
+            val unresolved = if (found.debridResolved) {
+                found.copy(url = null, externalUrl = null, debridResolved = false)
+            } else {
+                found
+            }
+            val result = directDebridResolver.resolveToPlayableStream(unresolved, season, episode, forceRefresh = true)
+            (result as? DirectDebridPlayableResult.Success)?.stream
+        }?.takeIf { it.getStreamUrl() != failedUrl }
+        if (currentStreamUrl != failedUrl) return@launch
+
+        if (playable == null) {
+            Log.w(PlayerRuntimeController.TAG, "No other source for the dead reused link; opening the sources panel")
+            _uiState.update { it.copy(isBuffering = false, showLoadingOverlay = false) }
+            showSourcesPanel()
+            return@launch
+        }
+        // Cancels this job, so nothing after it may suspend.
+        switchToSourceStream(playable)
+        recoverySource?.takeIf { it.url != failedUrl }?.awaitingRecoveredFrame = true
+    }
 }
 
 /** Delivery-link statuses that mean a prepared debrid link was rejected rather than the network failing. */

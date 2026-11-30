@@ -41,6 +41,11 @@ object PlaybackWarmupStore {
         if (nowMs() - entry.createdAtMs >= TTL_MS) { entries.remove(k); return originalUrl }
         return entry.finalUrl
     }
+    /** True when [originalUrl] with [headers] was warmed recently enough to still be used. */
+    @Synchronized fun isWarmed(originalUrl: String, headers: Map<String, String>): Boolean {
+        val entry = entries[key(originalUrl, headers)] ?: return false
+        return nowMs() - entry.createdAtMs < TTL_MS
+    }
     @Synchronized fun invalidate(originalUrl: String, headers: Map<String, String>) { entries.remove(key(originalUrl, headers)) }
     @Synchronized fun clear() = entries.clear()
 }
