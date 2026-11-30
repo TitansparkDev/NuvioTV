@@ -8,7 +8,9 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 
 internal class BdavM2tsDataSource(
-    private val upstream: DataSource
+    private val upstream: DataSource,
+    /** Files this rejects, such as a subtitle read through the same factory, pass through untouched. */
+    private val isBdavUri: (Uri) -> Boolean = { true }
 ) : DataSource {
 
     private companion object {
@@ -24,6 +26,7 @@ internal class BdavM2tsDataSource(
     private var scratchReadLimit = 0
     private var sourcePosition = 0L
     private var opened = false
+    private var stripping = false
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -41,6 +44,13 @@ internal class BdavM2tsDataSource(
                     Log.w(TAG, "open pre-close failed: ${closeError.javaClass.simpleName}: ${closeError.message}")
                 }
             opened = false
+        }
+
+        stripping = isBdavUri(dataSpec.uri)
+        if (!stripping) {
+            val length = upstream.open(dataSpec)
+            opened = true
+            return length
         }
 
         val requestedTsStart = dataSpec.position.coerceAtLeast(0L)
@@ -90,6 +100,7 @@ internal class BdavM2tsDataSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
+        if (!stripping) return upstream.read(buffer, offset, length)
 
         var bytesWritten = 0
         while (bytesWritten < length) {
@@ -181,7 +192,8 @@ internal class BdavM2tsDataSource(
 }
 
 internal class BdavM2tsDataSourceFactory(
-    private val upstreamFactory: DataSource.Factory
+    private val upstreamFactory: DataSource.Factory,
+    private val isBdavUri: (Uri) -> Boolean = { true }
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = BdavM2tsDataSource(upstreamFactory.createDataSource())
+    override fun createDataSource(): DataSource = BdavM2tsDataSource(upstreamFactory.createDataSource(), isBdavUri)
 }

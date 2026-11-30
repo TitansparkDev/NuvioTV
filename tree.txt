@@ -1165,6 +1165,12 @@ app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncTimelineTimeMa
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/AutomaticSubtitleSync.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/EmbeddedSubtitleTimelineLoader.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/SubtitleLanguageMatching.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayDiscResolver.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayIsoDataSource.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayIsoImage.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayIsoMediaSource.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayMediaSources.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/bluray/BlurayPlaybackSession.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewCache.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewController.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewFrameSource.kt
@@ -2064,6 +2070,11 @@ app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncSyncedSubtitle
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncTimelineRetimeTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/EmbeddedSubtitleTimelineLoaderTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/RetimedAssSubtitleParserTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/bluray/BlurayBdavTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/bluray/BlurayClipInfoTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/bluray/BlurayDiscResolverTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/bluray/BlurayIsoImageTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/bluray/BlurayIsoRoutingTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewCacheTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/search/SearchPresentationRulesTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/search/SearchViewModelConcurrencyTest.kt

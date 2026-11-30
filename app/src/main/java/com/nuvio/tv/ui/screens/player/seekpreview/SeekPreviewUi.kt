@@ -37,6 +37,7 @@ import com.nuvio.tv.ui.screens.player.PlayerRuntimeController
 import com.nuvio.tv.ui.screens.player.PlayerUiState
 import com.nuvio.tv.ui.screens.player.PlayerViewModel
 import com.nuvio.tv.ui.screens.player.formatTime
+import com.nuvio.tv.ui.screens.player.bluray.BlurayMediaSources
 import com.nuvio.tv.ui.screens.player.isUsingMpvEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -54,6 +55,7 @@ private val Gap = 8.dp
 private fun PlayerRuntimeController.seekPreviewTarget(isLive: Boolean): SeekPreviewTarget? {
     // A disc played through its playlist is not the single file behind the stream URL.
     if (currentStreamBluray != null) return null
+    if (!isUsingMpvEngine() && BlurayMediaSources.isIsoStream(currentStreamUrl, currentFilename)) return null
     val mediaItem = if (isUsingMpvEngine()) null else exoPlayer?.currentMediaItem?.localConfiguration
     // ExoPlayer may play a redirect target resolved ahead of time instead of the stream URL.
     val url = mediaItem?.uri?.toString() ?: currentStreamUrl

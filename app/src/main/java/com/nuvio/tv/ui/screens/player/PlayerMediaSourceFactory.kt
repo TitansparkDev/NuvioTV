@@ -38,6 +38,11 @@ import com.nuvio.tv.NuvioApplication
 import com.nuvio.tv.R
 import com.nuvio.tv.core.streams.PlaybackWarmupStore
 import com.nuvio.tv.core.util.findCause
+import com.nuvio.tv.ui.screens.player.bluray.BlurayDisc
+import com.nuvio.tv.ui.screens.player.bluray.BlurayIsoDataSourceFactory
+import com.nuvio.tv.ui.screens.player.bluray.BlurayIsoMediaSource
+import com.nuvio.tv.ui.screens.player.bluray.BlurayMediaSources
+import com.nuvio.tv.ui.screens.player.bluray.BlurayPlaybackSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -118,6 +123,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     private val parallelStartupPrefetchUnlocked = AtomicBoolean(true)
 
     private val singleConnectionUrls = mutableSetOf<String>()
+
+    // The last ISO stream's disc, so a rebuilt source does not read it again.
+    private var blurayIsoSession: BlurayPlaybackSession? = null
 
     /** [url] failed and is being recovered: it is read over one connection from now on. */
     fun useSingleConnectionFor(url: String) {
@@ -384,6 +392,39 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         }
         val forceDefaultFactory = customExtractorsFactory != null || customSubtitleParserFactory != null
 
+        // A Blu-ray ISO plays its main title, read from inside the image. Its clips go through the
+        // same data sources as any progressive stream, so headers and parallel ranges still apply.
+        if (!isHls && !isDash && BlurayMediaSources.isIsoStream(url, filename)) {
+            val session = blurayIsoSession?.takeIf { it.matches(uriUrl, sanitizedHeaders) }
+                ?: BlurayPlaybackSession(
+                    sourceUrl = uriUrl,
+                    headers = sanitizedHeaders,
+                    metadataFactory = PlayerPlaybackNetworking.createHttpDataSourceFactory(
+                        sanitizedHeaders,
+                        useLongReadTimeout = directLoopback
+                    )
+                ).also { blurayIsoSession = it }
+            return wrapAudioDelay(
+                mediaSource = BlurayIsoMediaSource(
+                    mediaItem = mediaItem,
+                    resolveDisc = session::resolve,
+                    discSource = { disc ->
+                        createBlurayIsoSource(
+                            disc = disc,
+                            mediaItem = mediaItem,
+                            metadataFactory = session.metadataFactory,
+                            playbackFactory = progressiveFactory,
+                            url = url,
+                            headers = headers,
+                            subtitleRoutes = subtitleRoutes
+                        )
+                    },
+                    fallbackSource = { defaultFactory.createMediaSource(mediaItem) }
+                ),
+                audioDelayUsProvider = audioDelayUsProvider
+            )
+        }
+
         // Sidecar subtitles are more reliable through DefaultMediaSourceFactory.
         if (subtitleConfigurations.isNotEmpty()) {
             return wrapAudioDelay(
@@ -405,6 +446,35 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             else -> defaultFactory.createMediaSource(mediaItem)
         }
         return wrapAudioDelay(mediaSource = mediaSource, audioDelayUsProvider = audioDelayUsProvider)
+    }
+
+    private fun createBlurayIsoSource(
+        disc: BlurayDisc,
+        mediaItem: MediaItem,
+        metadataFactory: DataSource.Factory,
+        playbackFactory: DataSource.Factory,
+        url: String,
+        headers: Map<String, String>,
+        subtitleRoutes: Map<String, SubtitleRoute>
+    ): MediaSource {
+        val title = disc.feature
+        val clipExtractors = createBdavExtractorsFactory(BlurayIsoDataSourceFactory(metadataFactory)).let { factory ->
+            if (title.clipUris.size == 1) wrapBdavExtractors(factory, url) else factory
+        }
+        val mediaDataFactory = BlurayMediaSources.mediaDataFactory(disc, playbackFactory)
+        val routedFactory = if (mediaItem.localConfiguration?.subtitleConfigurations.isNullOrEmpty()) {
+            mediaDataFactory
+        } else {
+            SubtitleRoutingDataSourceFactory(mediaDataFactory, url, headers, subtitleRoutes)
+        }
+        return BlurayMediaSources.create(
+            title = title,
+            mediaItem = mediaItem,
+            dataSourceFactory = routedFactory,
+            extractorsFactory = clipExtractors,
+            loadErrorHandlingPolicy = loadErrorHandlingPolicy,
+            subtitleParserFactory = customSubtitleParserFactory
+        )
     }
 
     private fun createBdavExtractorsFactory(clipInfoSource: DataSource.Factory): ExtractorsFactory = object : ExtractorsFactory {
