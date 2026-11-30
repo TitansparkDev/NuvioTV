@@ -146,7 +146,8 @@ class DirectDebridStreamPreparer @Inject constructor(
         }
     }
 
-    private suspend fun consumeBackgroundBudget(): Boolean {
+    /** Takes one of the 6 a minute and 30 an hour background preparations, if one is left. */
+    internal suspend fun consumeBackgroundBudget(): Boolean {
         val now = System.currentTimeMillis()
         return budgetMutex.withLock {
             minuteStarts.removeOlderThan(now - BACKGROUND_PREPARES_PER_MINUTE_WINDOW_MS)

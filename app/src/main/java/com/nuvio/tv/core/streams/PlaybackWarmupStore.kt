@@ -2,6 +2,7 @@ package com.nuvio.tv.core.streams
 
 import java.security.MessageDigest
 import java.util.LinkedHashMap
+import java.util.Locale
 
 data class PlaybackWarmupEntry(val finalUrl: String, val totalLength: Long, val createdAtMs: Long)
 
@@ -13,13 +14,26 @@ object PlaybackWarmupStore {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PlaybackWarmupEntry>?) = size > MAX_ENTRIES
     }
 
-    private fun key(url: String, headers: Map<String, String>): String {
+    /** Headers the player or the transport adds per request; they do not select what is served. */
+    private val PER_REQUEST_HEADERS = setOf("range", "icy-metadata")
+
+    /**
+     * Identifies a request's headers in the keys of warmed links and byte windows. Name case, order,
+     * surrounding space, blank entries and per-request headers make no difference.
+     */
+    fun headerFingerprint(headers: Map<String, String>): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        headers.toSortedMap(String.CASE_INSENSITIVE_ORDER).forEach { (name, value) ->
-            digest.update(name.toByteArray()); digest.update(0); digest.update(value.toByteArray()); digest.update(0)
-        }
-        return "$url|${digest.digest().joinToString("") { "%02x".format(it) }}"
+        headers.entries
+            .map { (name, value) -> name.trim().lowercase(Locale.ROOT) to value.trim() }
+            .filter { (name, value) -> name.isNotEmpty() && value.isNotEmpty() && name !in PER_REQUEST_HEADERS }
+            .sortedWith(compareBy<Pair<String, String>> { it.first }.thenBy { it.second })
+            .forEach { (name, value) ->
+                digest.update(name.toByteArray()); digest.update(0); digest.update(value.toByteArray()); digest.update(0)
+            }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    private fun key(url: String, headers: Map<String, String>): String = "$url|${headerFingerprint(headers)}"
 
     @Synchronized fun put(originalUrl: String, headers: Map<String, String>, entry: PlaybackWarmupEntry) { entries[key(originalUrl, headers)] = entry }
     @Synchronized fun effectiveUrl(originalUrl: String, headers: Map<String, String>): String {

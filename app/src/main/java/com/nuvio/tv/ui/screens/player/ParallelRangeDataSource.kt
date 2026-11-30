@@ -20,6 +20,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import com.nuvio.tv.core.streams.PlaybackWarmupStore
 import com.nuvio.tv.data.local.PlayerSettings
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,7 +67,9 @@ internal class ParallelRangeDataSource(
     private val consumeBootstrapCache: (DataSpec) -> BootstrapCacheEntry? = { null },
     private val updateBootstrapCache: (BootstrapCacheEntry?) -> Unit = {},
 
-    private val allowContinuationReopen: Boolean = true
+    private val allowContinuationReopen: Boolean = true,
+    /** The headers [upstreamFactory] sends with every request; a warmed window must match them. */
+    private val requestHeaders: Map<String, String> = emptyMap()
 ) : DataSource, androidx.media3.common.ByteBufferDataReader {
 
     companion object {
@@ -553,12 +556,16 @@ internal class ParallelRangeDataSource(
         val requestUri: Uri,
         val startPosition: Long,
         val resolvedUri: Uri?,
-        val openLength: Long,
         val totalFileLength: Long,
         val bootstrapData: ByteArray,
         val bootstrapSize: Int,
-        val createdAtUptimeMs: Long
+        val createdAtUptimeMs: Long,
+        /** [PlaybackWarmupStore.headerFingerprint] of the headers the bytes were read with. */
+        val headerHash: String
     )
+
+    private fun headerHashFor(dataSpec: DataSpec): String =
+        PlaybackWarmupStore.headerFingerprint(requestHeaders + dataSpec.httpRequestHeaders)
 
     private var resolvedUri: Uri? = null
     private var originalDataSpec: DataSpec? = null
@@ -677,7 +684,7 @@ internal class ParallelRangeDataSource(
             }
             bootstrapPrefetchDeferred = true
 
-            val cachedTail = PrefetchWindowStore.peekTail(dataSpec.uri, position)
+            val cachedTail = PrefetchWindowStore.peekTail(dataSpec.uri, headerHashFor(dataSpec), position)
             if (cachedTail != null) {
                 bootstrapChunk = DownloadedChunk(
                     PooledBuffer(null, ByteBuffer.wrap(cachedTail.bootstrapData)),
@@ -698,11 +705,20 @@ internal class ParallelRangeDataSource(
             return bytesRemaining
         }
 
-        (consumeBootstrapCache(dataSpec) ?: PrefetchWindowStore.consumeHead(dataSpec))?.let { cached ->
+        val headerHash = headerHashFor(dataSpec)
+        val cachedHead = consumeBootstrapCache(dataSpec)?.takeIf { it.headerHash == headerHash }
+            ?: PrefetchWindowStore.consumeHead(dataSpec, headerHash)
+        cachedHead?.takeIf { it.totalFileLength > dataSpec.position }?.let { cached ->
             resolvedUri = cached.resolvedUri
             onResolvedUri(resolvedUri)
             totalFileLength = cached.totalFileLength
-            bytesRemaining = cached.openLength
+            // The window is only the start of the resource: reads go on from the network after it.
+            val remaining = totalFileLength - dataSpec.position
+            bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                minOf(dataSpec.length, remaining)
+            } else {
+                remaining
+            }
             bootstrapChunk = DownloadedChunk(PooledBuffer(null, ByteBuffer.wrap(cached.bootstrapData)), cached.bootstrapSize)
             bootstrapStartPosition = cached.startPosition
             bootstrapPrefetchDeferred = true
@@ -714,7 +730,7 @@ internal class ParallelRangeDataSource(
                 "Reusing bootstrap window for immediate reopen at ${cached.startPosition}, " +
                     "file=${totalFileLength / 1024 / 1024}MB, resolved=${resolvedUri?.host}"
             )
-            return cached.openLength
+            return bytesRemaining
         }
 
         val probeSource: OkHttpDataSource = upstreamFactory.createDataSource()
@@ -800,11 +816,11 @@ internal class ParallelRangeDataSource(
                         requestUri = dataSpec.uri,
                         startPosition = dataSpec.position,
                         resolvedUri = resolvedUri,
-                        openLength = openLength,
                         totalFileLength = totalFileLength,
                         bootstrapData = chunk.buffer.byteBuffer.array(),
                         bootstrapSize = chunk.size,
-                        createdAtUptimeMs = SystemClock.uptimeMillis()
+                        createdAtUptimeMs = SystemClock.uptimeMillis(),
+                        headerHash = headerHash
                     )
                 )
             }
@@ -1759,7 +1775,8 @@ internal class ParallelRangeDataSource(
         private val prefetchDepthChunks: Int = parallelConnections + 1,
         private val shouldAllowBackgroundPrefetch: () -> Boolean = { true },
         private val onResolvedUri: (Uri?) -> Unit = {},
-        private val allowContinuationReopen: Boolean = true
+        private val allowContinuationReopen: Boolean = true,
+        private val requestHeaders: Map<String, String> = emptyMap()
     ) : DataSource.Factory {
         @Volatile
         private var startupBootstrapCache: BootstrapCacheEntry? = null
@@ -1778,6 +1795,7 @@ internal class ParallelRangeDataSource(
                 shouldAllowBackgroundPrefetch = shouldAllowBackgroundPrefetch,
                 onResolvedUri = onResolvedUri,
                 allowContinuationReopen = allowContinuationReopen,
+                requestHeaders = requestHeaders,
                 consumeBootstrapCache = { dataSpec ->
                     val cached = startupBootstrapCache ?: return@ParallelRangeDataSource null
                     val isFresh = SystemClock.uptimeMillis() - cached.createdAtUptimeMs <= 15_000L
@@ -1805,21 +1823,24 @@ internal object PrefetchWindowStore {
 
     private const val STORE_CAP = 8
 
-    private val headEntries = object : LinkedHashMap<Uri, ParallelRangeDataSource.BootstrapCacheEntry>(STORE_CAP, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uri, ParallelRangeDataSource.BootstrapCacheEntry>?): Boolean {
+    /** A window is served only for the same URL requested with the same headers. */
+    private data class Key(val uri: Uri, val headerHash: String)
+
+    private val headEntries = object : LinkedHashMap<Key, ParallelRangeDataSource.BootstrapCacheEntry>(STORE_CAP, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, ParallelRangeDataSource.BootstrapCacheEntry>?): Boolean {
             return size > STORE_CAP
         }
     }
 
-    private val tailEntries = object : LinkedHashMap<Uri, ParallelRangeDataSource.BootstrapCacheEntry>(STORE_CAP, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uri, ParallelRangeDataSource.BootstrapCacheEntry>?): Boolean {
+    private val tailEntries = object : LinkedHashMap<Key, ParallelRangeDataSource.BootstrapCacheEntry>(STORE_CAP, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, ParallelRangeDataSource.BootstrapCacheEntry>?): Boolean {
             return size > STORE_CAP
         }
     }
 
     fun putHead(entry: ParallelRangeDataSource.BootstrapCacheEntry) {
         synchronized(headEntries) {
-            headEntries[entry.requestUri] = entry
+            headEntries[Key(entry.requestUri, entry.headerHash)] = entry
         }
         Log.i(
             TAG,
@@ -1830,34 +1851,36 @@ internal object PrefetchWindowStore {
 
     fun putTail(entry: ParallelRangeDataSource.BootstrapCacheEntry) {
         synchronized(tailEntries) {
-            tailEntries[entry.requestUri] = entry
+            tailEntries[Key(entry.requestUri, entry.headerHash)] = entry
         }
         Log.i(TAG, "PREFETCH_WINDOW put tail start=${entry.startPosition} bytes=${entry.bootstrapSize}")
     }
 
-    fun consumeHead(dataSpec: DataSpec): ParallelRangeDataSource.BootstrapCacheEntry? {
+    fun consumeHead(dataSpec: DataSpec, headerHash: String): ParallelRangeDataSource.BootstrapCacheEntry? {
         if (dataSpec.position != 0L) return null
         if (dataSpec.length != C.LENGTH_UNSET.toLong()) return null
+        val key = Key(dataSpec.uri, headerHash)
         val cached = synchronized(headEntries) {
-            val entry = headEntries[dataSpec.uri] ?: return null
+            val entry = headEntries[key] ?: return null
             if (SystemClock.uptimeMillis() - entry.createdAtUptimeMs > TTL_MS) {
-                headEntries.remove(dataSpec.uri)
+                headEntries.remove(key)
                 return null
             }
             if (entry.startPosition != 0L) return null
 
-            headEntries.remove(dataSpec.uri)
+            headEntries.remove(key)
             entry
         }
         Log.i(TAG, "PREFETCH_WINDOW head hit bytes=${cached.bootstrapSize} total=${cached.totalFileLength}")
         return cached
     }
 
-    fun peekTail(uri: Uri, position: Long): ParallelRangeDataSource.BootstrapCacheEntry? {
+    fun peekTail(uri: Uri, headerHash: String, position: Long): ParallelRangeDataSource.BootstrapCacheEntry? {
+        val key = Key(uri, headerHash)
         val cached = synchronized(tailEntries) {
-            val entry = tailEntries[uri] ?: return null
+            val entry = tailEntries[key] ?: return null
             if (SystemClock.uptimeMillis() - entry.createdAtUptimeMs > TTL_MS) {
-                tailEntries.remove(uri)
+                tailEntries.remove(key)
                 return null
             }
             if (position < entry.startPosition || position >= entry.startPosition + entry.bootstrapSize) return null
@@ -1868,25 +1891,9 @@ internal object PrefetchWindowStore {
         return cached
     }
 
-    fun hasFreshTail(uri: Uri): Boolean {
-        return synchronized(tailEntries) {
-            val entry = tailEntries[uri] ?: return false
-            if (SystemClock.uptimeMillis() - entry.createdAtUptimeMs > TTL_MS) {
-                tailEntries.remove(uri)
-                return false
-            }
-            true
-        }
-    }
-
-    fun peekHead(uri: Uri): ByteArray? {
-        return synchronized(headEntries) {
-            val entry = headEntries[uri] ?: return null
-            if (SystemClock.uptimeMillis() - entry.createdAtUptimeMs > TTL_MS) {
-                headEntries.remove(uri)
-                return null
-            }
-            entry.bootstrapData
-        }
+    @VisibleForTesting
+    internal fun clearForTests() {
+        synchronized(headEntries) { headEntries.clear() }
+        synchronized(tailEntries) { tailEntries.clear() }
     }
 }
