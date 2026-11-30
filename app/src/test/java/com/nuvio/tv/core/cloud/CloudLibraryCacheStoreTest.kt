@@ -131,11 +131,16 @@ class CloudLibraryCacheStoreTest {
 
         assertTrue(shown.isEmpty())
         assertTrue(other.items.isEmpty())
-        listOf(store, newStore()).forEach { candidate ->
-            assertNull(candidate.load(1, provider, "other-key"))
-            assertNull(candidate.load(2, provider, KEY))
-            assertNull(candidate.load(1, DebridProviders.Torbox, KEY))
-        }
+        assertOnlyOwnerCanRead(store)
+        // Opening a second store closes the first, so this one is checked last.
+        assertOnlyOwnerCanRead(newStore())
+    }
+
+    private suspend fun assertOnlyOwnerCanRead(store: CloudLibraryCacheStore) {
+        assertNull(store.load(1, provider, "other-key"))
+        assertNull(store.load(2, provider, KEY))
+        assertNull(store.load(1, DebridProviders.Torbox, KEY))
+        assertEquals(listOf("mine"), store.load(1, provider, KEY)?.map { it.name })
     }
 
     @Test
