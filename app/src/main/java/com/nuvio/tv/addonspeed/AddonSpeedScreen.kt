@@ -1,6 +1,10 @@
 package com.nuvio.tv.addonspeed
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +15,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -91,25 +99,26 @@ fun AddonSpeedScreen(
             if (state.testRows.isNotEmpty()) {
                 item(key = "test_header") { SectionHeader("Test results") }
                 items(state.testRows, key = { "${it.addonName}|${it.item.id}|${it.kind}" }) { row ->
-                    TestRow(row)
+                    ReadOnlyRow { TestRow(row) }
                 }
             }
 
             item(key = "meta_header") { SectionHeader("Metadata addons - last 30 days") }
             if (state.metaStats.isEmpty()) {
-                item(key = "meta_empty") { EmptyNote() }
+                item(key = "meta_empty") { ReadOnlyRow { EmptyNote() } }
             } else {
-                items(state.metaStats, key = { "meta_${it.addonName}" }) { StatRow(it) }
+                items(state.metaStats, key = { "meta_${it.addonName}" }) { ReadOnlyRow { StatRow(it) } }
             }
 
             item(key = "stream_header") { SectionHeader("Stream addons - last 30 days") }
             if (state.streamStats.isEmpty()) {
-                item(key = "stream_empty") { EmptyNote() }
+                item(key = "stream_empty") { ReadOnlyRow { EmptyNote() } }
             } else {
-                items(state.streamStats, key = { "stream_${it.addonName}" }) { StatRow(it) }
+                items(state.streamStats, key = { "stream_${it.addonName}" }) { ReadOnlyRow { StatRow(it) } }
             }
 
             item(key = "note") {
+                ReadOnlyRow {
                 Text(
                     text = "Times exclude failed requests, so an addon that errors quickly " +
                         "is not counted as fast. Median is the typical wait; 95th percentile " +
@@ -118,8 +127,37 @@ fun AddonSpeedScreen(
                     color = NuvioTheme.extendedColors.textSecondary,
                     modifier = Modifier.padding(top = NuvioTheme.spacing.md)
                 )
+                }
             }
         }
+    }
+}
+
+/**
+ * Read-only, but it takes focus: the D-pad scrolls a TV list only by moving focus, so rows that
+ * cannot be focused leave everything below the buttons out of reach.
+ */
+@Composable
+private fun ReadOnlyRow(content: @Composable () -> Unit) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .then(
+                if (isFocused) {
+                    Modifier
+                        .background(NuvioTheme.colors.FocusBackground, shape)
+                        .border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs, alpha = 0.5f), shape)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = NuvioTheme.spacing.sm)
+    ) {
+        content()
     }
 }
 

@@ -46,6 +46,32 @@ class AutoPlayDecisionDriverTest {
         assertEquals(2_000L, currentTime)
     }
 
+    @Test fun anyChosenSourcePlaysWhicheverChosenSourceAnswersFirst() = runTest {
+        val search = Search("one", "two")
+        val two = stream("two")
+        answerAt(search, 700, "two", two)
+        answerAt(search, 2_000, "one", stream("one"))
+
+        assertEquals(
+            Outcome.Decision(two, Reason.ANY_SOURCE),
+            await(search, waitMode = AutoPlayWaitMode.ANY_CHOSEN_SOURCE, waitSources = setOf("one", "two"))
+        )
+        assertEquals(700L, currentTime)
+    }
+
+    @Test fun anyChosenSourceIsNotHeldByAStreamStillBeingChecked() = runTest {
+        val search = Search("one", "two")
+        val two = stream("two")
+        answerAt(search, 500, "one", torrent("one", StreamDebridCacheState.CHECKING))
+        answerAt(search, 700, "two", two)
+
+        assertEquals(
+            Outcome.Decision(two, Reason.ANY_SOURCE),
+            await(search, waitMode = AutoPlayWaitMode.ANY_CHOSEN_SOURCE)
+        )
+        assertEquals(700L, currentTime)
+    }
+
     @Test fun earlierSourceAnsweringAMatchWinsOverALaterAnswer() = runTest {
         val search = Search("one", "two")
         val one = stream("one")

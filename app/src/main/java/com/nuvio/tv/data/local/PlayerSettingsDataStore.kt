@@ -542,7 +542,14 @@ enum class StreamAutoPlaySource {
 
 /** What autoplay waits for before it picks a stream. */
 enum class AutoPlayWaitMode {
-    CHOSEN_SOURCES, TIMER
+    /** Every chosen add-on ranked ahead of the pick has answered. */
+    CHOSEN_SOURCES,
+
+    /** Any one chosen add-on has answered with something playable. */
+    ANY_CHOSEN_SOURCE,
+    TIMER;
+
+    val waitsForSources: Boolean get() = this != TIMER
 }
 
 enum class VodCacheSizeMode {

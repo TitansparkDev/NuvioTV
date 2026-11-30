@@ -122,18 +122,62 @@ class AutoPlayEarlyDecisionTest {
         )
     }
 
-    @Test fun appliesOnlyToChosenSourcesWithAutoPlayAndAWait() {
+    @Test fun appliesToSourceWaitsWithAutoPlay() {
         fun applies(
             waitMode: AutoPlayWaitMode = AutoPlayWaitMode.CHOSEN_SOURCES,
-            mode: StreamAutoPlayMode = StreamAutoPlayMode.FIRST_STREAM,
-            timeoutSeconds: Int = 10
-        ) = AutoPlayEarlyDecision.appliesTo(waitMode, mode, timeoutSeconds)
+            mode: StreamAutoPlayMode = StreamAutoPlayMode.FIRST_STREAM
+        ) = AutoPlayEarlyDecision.appliesTo(waitMode, mode)
 
         assertTrue(applies())
-        assertTrue(applies(mode = StreamAutoPlayMode.REGEX_MATCH, timeoutSeconds = Int.MAX_VALUE))
+        assertTrue(applies(waitMode = AutoPlayWaitMode.ANY_CHOSEN_SOURCE))
+        assertTrue(applies(mode = StreamAutoPlayMode.REGEX_MATCH))
         assertFalse(applies(waitMode = AutoPlayWaitMode.TIMER))
         assertFalse(applies(mode = StreamAutoPlayMode.MANUAL))
-        assertFalse(applies(timeoutSeconds = 0))
+    }
+
+    @Test fun anInstantLongestWaitStillWaitsForSources() {
+        assertEquals(60_000L, AutoPlayEarlyDecision.capMs(0, hardCapMs = 60_000L))
+        assertEquals(60_000L, AutoPlayEarlyDecision.capMs(Int.MAX_VALUE, hardCapMs = 60_000L))
+        assertEquals(4_000L, AutoPlayEarlyDecision.capMs(4, hardCapMs = 60_000L))
+    }
+
+    @Test fun anyChosenSourcePlaysTheFirstChosenAnswer() {
+        assertEquals(
+            Verdict.Play(AutoPlayEarlyDecision.Reason.ANY_SOURCE),
+            decide(
+                sources = listOf("one", "two"),
+                candidate = stream("two"),
+                finished = setOf("two"),
+                waitSources = setOf("one", "two"),
+                waitMode = AutoPlayWaitMode.ANY_CHOSEN_SOURCE,
+                awaitingCacheCheck = true
+            )
+        )
+    }
+
+    @Test fun allChosenSourcesWaitsForTheOneRankedAhead() {
+        assertEquals(
+            Verdict.Wait,
+            decide(
+                sources = listOf("one", "two"),
+                candidate = stream("two"),
+                finished = setOf("two"),
+                waitSources = setOf("one", "two")
+            )
+        )
+    }
+
+    @Test fun anyChosenSourceKeepsWaitingWhenTheAnswerIsNotChosen() {
+        assertEquals(
+            Verdict.Wait,
+            decide(
+                sources = listOf("one", "two", "three"),
+                candidate = stream("three"),
+                finished = setOf("three"),
+                waitSources = setOf("one", "two"),
+                waitMode = AutoPlayWaitMode.ANY_CHOSEN_SOURCE
+            )
+        )
     }
 
     private fun decide(

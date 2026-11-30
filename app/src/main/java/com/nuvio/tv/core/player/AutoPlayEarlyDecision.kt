@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.player
 
 import com.nuvio.tv.data.local.AutoPlayWaitMode
+import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
@@ -18,6 +19,9 @@ object AutoPlayEarlyDecision {
         /** Every source autoplay waits for is finished. */
         SOURCES_FINISHED("sources_done"),
 
+        /** One chosen source answered with the candidate ("Wait for: any chosen add-on"). */
+        ANY_SOURCE("any_source"),
+
         FAST_START("fast_start")
     }
 
@@ -30,16 +34,22 @@ object AutoPlayEarlyDecision {
     }
 
     /**
-     * Whether an autoplay start waits for sources at all. Otherwise its timer runs it: TIMER mode,
-     * MANUAL mode (which only follows a binge group), and an instant (zero second) longest wait.
+     * Whether an autoplay start waits for sources at all. Otherwise its timer runs it: TIMER mode
+     * and MANUAL mode (which only follows a binge group). The longest wait never turns it off: an
+     * instant (zero second) longest wait means no limit beyond [hardCapMs].
      */
     fun appliesTo(
         waitMode: AutoPlayWaitMode,
-        autoPlayMode: StreamAutoPlayMode,
-        timeoutSeconds: Int
-    ): Boolean = waitMode == AutoPlayWaitMode.CHOSEN_SOURCES &&
-        autoPlayMode != StreamAutoPlayMode.MANUAL &&
-        timeoutSeconds > 0
+        autoPlayMode: StreamAutoPlayMode
+    ): Boolean = waitMode.waitsForSources && autoPlayMode != StreamAutoPlayMode.MANUAL
+
+    /** Whether a source wait with this longest wait runs until [hardCapMs] rather than a set time. */
+    fun waitsWithoutLimit(timeoutSeconds: Int): Boolean =
+        timeoutSeconds <= 0 || timeoutSeconds == PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_UNLIMITED
+
+    /** The longest a source wait runs. */
+    fun capMs(timeoutSeconds: Int, hardCapMs: Long): Long =
+        if (waitsWithoutLimit(timeoutSeconds)) hardCapMs else timeoutSeconds * 1_000L
 
     /** The chosen sources this search asked. With none chosen, or none of them asked, all of them. */
     fun waitedSources(requestedSources: List<String>, waitSources: Set<String>): Set<String> {
@@ -87,7 +97,10 @@ object AutoPlayEarlyDecision {
     }
 
     /**
-     * The CHOSEN_SOURCES rule. The longest wait is not part of it: the caller's timer ends the wait.
+     * The CHOSEN_SOURCES and ANY_CHOSEN_SOURCE rules. ANY_CHOSEN_SOURCE also plays as soon as
+     * one chosen source has finished and the pick is its stream; a chosen source that answers
+     * nothing playable leaves the wait to the others, and a stream still being cache-checked does
+     * not hold it. The longest wait is not part of it: the caller's timer ends the wait.
      *
      * @param orderedSources every source the search asked, in the order autoplay ranks their streams.
      * Empty while the search has not launched them, which finishes nothing.
@@ -107,9 +120,16 @@ object AutoPlayEarlyDecision {
         if (waitMode == AutoPlayWaitMode.TIMER) return Verdict.Wait
         val playable = candidate?.takeUnless(::hasUnconfirmedCache)
         if (playable != null && fastStart && elapsedMs >= FAST_START_MS) return Verdict.Play(Reason.FAST_START)
+        val waited = waitedSources(orderedSources, waitSources)
+        // "Any chosen add-on" takes the first confirmed answer; a better stream still being
+        // cache-checked elsewhere does not hold it.
+        if (waitMode == AutoPlayWaitMode.ANY_CHOSEN_SOURCE && playable != null &&
+            playable.addonName in waited && playable.addonName in finishedSources
+        ) {
+            return Verdict.Play(Reason.ANY_SOURCE)
+        }
         if (awaitingCacheCheck || (candidate != null && playable == null)) return Verdict.Wait
 
-        val waited = waitedSources(orderedSources, waitSources)
         val allWaitedFinished = waited.isNotEmpty() && waited.all { it in finishedSources }
         if (playable == null) return if (allWaitedFinished) Verdict.NoMatch else Verdict.Wait
 

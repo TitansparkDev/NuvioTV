@@ -87,7 +87,14 @@ class AutoPlayDecisionDriver(
         selectCandidate: (List<AddonStreams>) -> Stream?
     ): Outcome? {
         val requested = progress?.requestedSources.orEmpty()
-        val candidate = if (groups.isEmpty()) null else selectCandidate(groups)
+        val candidate = when {
+            groups.isEmpty() -> null
+            // "Any chosen add-on" picks among confirmed streams, so a stream still being
+            // cache-checked cannot stand in front of one that is ready.
+            waitMode == AutoPlayWaitMode.ANY_CHOSEN_SOURCE ->
+                selectCandidate(confirmedOnly(groups)) ?: selectCandidate(groups)
+            else -> selectCandidate(groups)
+        }
         val verdict = AutoPlayEarlyDecision.decide(
             orderedSources = requested,
             finishedSources = progress?.finishedSources.orEmpty(),
@@ -108,4 +115,10 @@ class AutoPlayDecisionDriver(
             is AutoPlayEarlyDecision.Verdict.Play -> candidate?.let { Outcome.Decision(it, verdict.reason) }
         }
     }
+
+    private fun confirmedOnly(groups: List<AddonStreams>): List<AddonStreams> =
+        groups.mapNotNull { group ->
+            group.copy(streams = group.streams.filterNot(AutoPlayEarlyDecision::hasUnconfirmedCache))
+                .takeIf { it.streams.isNotEmpty() }
+        }
 }

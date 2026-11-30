@@ -870,8 +870,7 @@ class StreamScreenViewModel @Inject constructor(
             val decisionDriver = if (directFlowActive && !resolvedAutoPlayTarget && !autoPlayHandledForSession &&
                 AutoPlayEarlyDecision.appliesTo(
                     playerSettings.streamAutoPlayWaitMode,
-                    playerSettings.streamAutoPlayMode,
-                    playerSettings.streamAutoPlayTimeoutSeconds
+                    playerSettings.streamAutoPlayMode
                 )
             ) {
                 AutoPlayDecisionDriver(
@@ -879,11 +878,10 @@ class StreamScreenViewModel @Inject constructor(
                     autoPlayMode = playerSettings.streamAutoPlayMode,
                     waitSources = playerSettings.streamAutoPlayWaitSources,
                     fastStart = playerSettings.autoPlayFastStart,
-                    capMs = if (isUnlimitedTimeout) {
+                    capMs = AutoPlayEarlyDecision.capMs(
+                        playerSettings.streamAutoPlayTimeoutSeconds,
                         DIRECT_AUTOPLAY_HARD_TIMEOUT_MS
-                    } else {
-                        playerSettings.streamAutoPlayTimeoutSeconds * 1_000L
-                    }
+                    )
                 )
             } else null
             val answeredResults = MutableStateFlow<List<AddonStreams>?>(null)
@@ -1088,7 +1086,8 @@ class StreamScreenViewModel @Inject constructor(
                         showPickerWithoutAutoPlay()
                         externalPlaybackTracker.releaseAutoNextOverlay(forceRelease = true)
                     }
-                    AutoPlayDecisionDriver.Outcome.TimedOut -> waitedOutHardTimeout = isUnlimitedTimeout
+                    AutoPlayDecisionDriver.Outcome.TimedOut -> waitedOutHardTimeout =
+                        AutoPlayEarlyDecision.waitsWithoutLimit(playerSettings.streamAutoPlayTimeoutSeconds)
                 }
             } else if (PlayerSettings.isBoundedTimeout(playerSettings.streamAutoPlayTimeoutSeconds)) {
                 delay(timeoutMs)

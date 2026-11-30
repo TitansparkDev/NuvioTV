@@ -2344,11 +2344,9 @@ internal fun PlayerRuntimeController.playNextEpisode(
 
             // With "Wait for: chosen add-ons" the driver ends the foreground wait. A prefetch
             // and the manual mode keep the timer.
-            val isUnlimitedTimeout = timeoutSeconds == PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_UNLIMITED
             val decisionDriver = if (!prefetchOnly && AutoPlayEarlyDecision.appliesTo(
                     playerSettings.streamAutoPlayWaitMode,
-                    playerSettings.streamAutoPlayMode,
-                    timeoutSeconds
+                    playerSettings.streamAutoPlayMode
                 )
             ) {
                 AutoPlayDecisionDriver(
@@ -2356,7 +2354,7 @@ internal fun PlayerRuntimeController.playNextEpisode(
                     autoPlayMode = playerSettings.streamAutoPlayMode,
                     waitSources = playerSettings.streamAutoPlayWaitSources,
                     fastStart = playerSettings.autoPlayFastStart,
-                    capMs = if (isUnlimitedTimeout) NEXT_EPISODE_HARD_TIMEOUT_MS else timeoutSeconds * 1_000L
+                    capMs = AutoPlayEarlyDecision.capMs(timeoutSeconds, NEXT_EPISODE_HARD_TIMEOUT_MS)
                 )
             } else null
             val answeredResults = MutableStateFlow<List<AddonStreams>?>(null)
@@ -2471,7 +2469,7 @@ internal fun PlayerRuntimeController.playNextEpisode(
                 innerJob.cancel()
             } else if (timeoutSeconds == 0) {
                 timeoutElapsed = true
-                withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { searchSettled.await() }
+                if (!waitedOut) withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { searchSettled.await() }
                 if (!autoSelectTriggered) {
                     lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s, "timer") } }
                 }

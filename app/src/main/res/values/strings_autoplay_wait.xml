@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="autoplay_wait_mode_title">Wait for</string>
-    <string name="autoplay_wait_mode_chosen">Chosen add-ons — play as soon as they answer</string>
+    <string name="autoplay_wait_mode_chosen">All chosen add-ons — play as soon as they have answered</string>
+    <string name="autoplay_wait_mode_any">Any chosen add-on — play from whichever answers first</string>
     <string name="autoplay_wait_mode_timer">A set time</string>
     <string name="autoplay_wait_sources_title">Add-ons to wait for</string>
     <string name="autoplay_wait_sources_all">All add-ons</string>
     <string name="autoplay_wait_longest_title">Longest wait</string>
+    <string name="autoplay_wait_longest_sub">Shows the stream list if nothing playable has come back by then</string>
 </resources>

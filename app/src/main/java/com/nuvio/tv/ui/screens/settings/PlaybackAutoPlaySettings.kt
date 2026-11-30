@@ -204,7 +204,7 @@ internal fun PlaybackStreamSelectionSection(
     // The wait rule also picks the next episode, which can auto-play while stream selection is manual.
     val showWaitRows = settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL ||
         settings.streamAutoPlayNextEpisodeEnabled
-    val waitsForSources = showWaitRows && settings.streamAutoPlayWaitMode == AutoPlayWaitMode.CHOSEN_SOURCES
+    val waitsForSources = showWaitRows && settings.streamAutoPlayWaitMode.waitsForSources
     if (showWaitRows) {
         SettingsActionRow(
             title = stringResource(R.string.autoplay_wait_mode_title),
@@ -212,6 +212,7 @@ internal fun PlaybackStreamSelectionSection(
             value = stringResource(
                 when (settings.streamAutoPlayWaitMode) {
                     AutoPlayWaitMode.CHOSEN_SOURCES -> R.string.autoplay_wait_mode_chosen
+                    AutoPlayWaitMode.ANY_CHOSEN_SOURCE -> R.string.autoplay_wait_mode_any
                     AutoPlayWaitMode.TIMER -> R.string.autoplay_wait_mode_timer
                 }
             ),
@@ -230,13 +231,24 @@ internal fun PlaybackStreamSelectionSection(
         )
     }
 
-    val timeoutSeconds = settings.streamAutoPlayTimeoutSeconds
+    // Waiting for add-ons has no "Instant": a stored zero means no limit there.
+    val timeoutSeconds = if (waitsForSources && settings.streamAutoPlayTimeoutSeconds <= 0) {
+        PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_UNLIMITED
+    } else {
+        settings.streamAutoPlayTimeoutSeconds
+    }
     SliderSettingsItem(
         title = stringResource(
             if (waitsForSources) R.string.autoplay_wait_longest_title else R.string.autoplay_timeout_title
         ),
-        subtitle = stringResource(R.string.autoplay_timeout_sub),
-        values = PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_VALUES,
+        subtitle = stringResource(
+            if (waitsForSources) R.string.autoplay_wait_longest_sub else R.string.autoplay_timeout_sub
+        ),
+        values = if (waitsForSources) {
+            PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_VALUES.filter { it > 0 }
+        } else {
+            PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_VALUES
+        },
         selected = timeoutSeconds,
         valueText = when (timeoutSeconds) {
             0 -> stringResource(R.string.autoplay_timeout_instant)
@@ -593,6 +605,7 @@ private fun AutoPlayWaitModeDialog(
         title = stringResource(R.string.autoplay_wait_mode_title),
         options = listOf(
             SettingsPickerOption(AutoPlayWaitMode.CHOSEN_SOURCES, stringResource(R.string.autoplay_wait_mode_chosen)),
+            SettingsPickerOption(AutoPlayWaitMode.ANY_CHOSEN_SOURCE, stringResource(R.string.autoplay_wait_mode_any)),
             SettingsPickerOption(AutoPlayWaitMode.TIMER, stringResource(R.string.autoplay_wait_mode_timer))
         ),
         selectedValue = selectedMode,
