@@ -2,17 +2,22 @@ package com.nuvio.tv.core.player
 
 import android.app.Activity
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.media.MediaExtractor
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.Display
 import androidx.media3.common.MimeTypes
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -44,8 +49,21 @@ object FrameRateUtils {
     private val CLEAN_REFRESH_MULTIPLES = listOf(3f, 4f, 5f, 6f)
     private const val REFRESH_ERROR_SLACK = 0.0001f
 
+    /** The longest start-up waits for the display to report a mode it was asked to switch to. */
+    internal const val DISPLAY_CHANGE_WAIT_MS = 2_000L
+
+    data class RequestedDisplayMode(
+        val displayId: Int,
+        val modeId: Int,
+        val width: Int,
+        val height: Int,
+        val refreshRate: Float
+    )
+
     data class DisplayModeSwitchResult(
-        val appliedMode: Display.Mode
+        val appliedMode: Display.Mode,
+        /** Set when a switch to another mode was asked of the display. */
+        val requestedMode: RequestedDisplayMode? = null
     )
 
     private var originalModeId: Int? = null
@@ -402,6 +420,15 @@ object FrameRateUtils {
         if (immediateResult != null) return immediateResult
 
         val expectedMode = switchPlan.first ?: return null
+        val requestedMode = withContext(Dispatchers.Main) {
+            RequestedDisplayMode(
+                displayId = activity.window?.decorView?.display?.displayId ?: Display.DEFAULT_DISPLAY,
+                modeId = expectedMode.modeId,
+                width = expectedMode.physicalWidth,
+                height = expectedMode.physicalHeight,
+                refreshRate = expectedMode.refreshRate
+            )
+        }
         var stablePolls = 0
         var lastMode: Display.Mode? = null
         val start = System.currentTimeMillis()
@@ -422,7 +449,7 @@ object FrameRateUtils {
                         TAG,
                         "Display mode switch stabilized at ${mode.refreshRate}Hz (modeId=${mode.modeId})"
                     )
-                    return DisplayModeSwitchResult(mode)
+                    return DisplayModeSwitchResult(mode, requestedMode)
                 }
             } else {
                 stablePolls = 0
@@ -435,7 +462,67 @@ object FrameRateUtils {
             TAG,
             "Display mode polling timed out after ${SWITCH_TIMEOUT_MS}ms, using ${fallbackMode.refreshRate}Hz"
         )
-        return DisplayModeSwitchResult(fallbackMode)
+        return DisplayModeSwitchResult(fallbackMode, requestedMode)
+    }
+
+    internal fun isShowingRequestedMode(
+        requested: RequestedDisplayMode,
+        modeId: Int,
+        width: Int,
+        height: Int,
+        refreshRate: Float
+    ): Boolean = modeId == requested.modeId ||
+        (width == requested.width && height == requested.height &&
+            matchesTargetRefresh(refreshRate, requested.refreshRate))
+
+    /**
+     * Waits until [isShowing], rechecked on every change [register] reports, for at most
+     * [timeoutMs]. [register] returns the matching unregister call.
+     */
+    internal suspend fun awaitDisplayChange(
+        timeoutMs: Long = DISPLAY_CHANGE_WAIT_MS,
+        isShowing: () -> Boolean,
+        register: (onChanged: () -> Unit) -> () -> Unit
+    ): Boolean {
+        val shown = CompletableDeferred<Unit>()
+        val unregister = register { if (isShowing()) shown.complete(Unit) }
+        return try {
+            // Checked after registering, so a change that already happened is not waited for.
+            if (isShowing()) true else withTimeoutOrNull(timeoutMs) { shown.await() } != null
+        } finally {
+            unregister()
+        }
+    }
+
+    /** Waits for [DisplayManager.DisplayListener.onDisplayChanged] to show [requested]. */
+    suspend fun awaitDisplayMode(context: Context, requested: RequestedDisplayMode): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val manager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return false
+        return awaitDisplayChange(
+            isShowing = {
+                manager.getDisplay(requested.displayId)?.mode?.let { mode ->
+                    isShowingRequestedMode(
+                        requested = requested,
+                        modeId = mode.modeId,
+                        width = mode.physicalWidth,
+                        height = mode.physicalHeight,
+                        refreshRate = mode.refreshRate
+                    )
+                } == true
+            },
+            register = { onChanged ->
+                val listener = object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) = Unit
+                    override fun onDisplayRemoved(displayId: Int) = Unit
+                    override fun onDisplayChanged(displayId: Int) {
+                        if (displayId == requested.displayId) onChanged()
+                    }
+                }
+                manager.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+                val unregister: () -> Unit = { manager.unregisterDisplayListener(listener) }
+                unregister
+            }
+        )
     }
 
     fun cleanupDisplayListener() {

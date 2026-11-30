@@ -55,6 +55,7 @@ internal fun PlayerRuntimeController.releasePlayer(
         flushPlaybackSnapshotForSwitchOrExit()
     }
 
+    if (_exoPlayer != null || mpvMediaLoadPrepared) engineReleaseSettle.onEngineReleased()
     notifyAudioSessionUpdate(false)
     unregisterAudioDelayRouteCallback()
     audioRouteChangeJob?.cancel()

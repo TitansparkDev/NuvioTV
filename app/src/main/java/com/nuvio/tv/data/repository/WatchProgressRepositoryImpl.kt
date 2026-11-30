@@ -538,6 +538,17 @@ class WatchProgressRepositoryImpl @Inject constructor(
             }
     }
 
+    override fun getLocalProgress(
+        contentId: String,
+        season: Int?,
+        episode: Int?,
+        profileId: Int
+    ): Flow<WatchProgress?> = if (season != null && episode != null) {
+        watchProgressPreferences.getEpisodeProgress(contentId, season, episode, profileId)
+    } else {
+        watchProgressPreferences.getProgress(contentId, profileId)
+    }
+
     override fun getEpisodeProgress(contentId: String, season: Int, episode: Int): Flow<WatchProgress?> {
         return profileManager.activeProfileId.flatMapLatest { profileId ->
             getEpisodeProgress(contentId, season, episode, profileId)

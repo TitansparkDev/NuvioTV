@@ -5,6 +5,7 @@ import com.nuvio.tv.data.repository.AddonPlayerAction
 import com.nuvio.tv.data.repository.AddonPlayerEventTarget
 import android.app.Activity
 import android.content.Context
+import com.nuvio.tv.core.player.FrameRateUtils
 import android.media.AudioDeviceCallback
 import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
@@ -182,6 +183,8 @@ class PlayerRuntimeController(
     )
 
     internal val navigationArgs = PlayerNavigationArgs.from(savedStateHandle)
+    /** The Continue Watching card's resume point, used by the first start of that episode. */
+    internal var pendingLaunchResume: LaunchResume? = LaunchResume.take(savedStateHandle)
     internal val initialStreamUrl: String = navigationArgs.streamUrl
     internal val title: String = navigationArgs.title
     internal val streamName: String? = navigationArgs.streamName
@@ -465,6 +468,9 @@ class PlayerRuntimeController(
     internal var frameRateProbeJob: Job? = null
     internal var frameRateProbeToken: Long = 0L
     internal val afrPreflightGate = AfrPreflightGate()
+    internal val lateAfrSwitch = LateAfrSwitch()
+    internal var lateAfrSwitchJob: Job? = null
+    internal val engineReleaseSettle = EngineReleaseSettle()
     internal var hideAspectRatioIndicatorJob: Job? = null
     internal var hideStreamSourceIndicatorJob: Job? = null
     internal var partyRateNudge: Float? = null
@@ -712,7 +718,8 @@ class PlayerRuntimeController(
     @Volatile internal var mpvLastErrorLogLine: String? = null
     internal val mpvErrorHandlingInProgress = AtomicBoolean(false)
     internal var delayMpvResumeSeekUntilVideoTrack: Boolean = false
-    internal var mpvDelayStartAfterAfrSwitch: Boolean = false
+    /** The display mode the AFR preflight asked for; mpv starts once the display reports it. */
+    internal var mpvAwaitedDisplayMode: FrameRateUtils.RequestedDisplayMode? = null
     internal var pauseOverlayJob: Job? = null
     internal val pauseOverlayDelayMs = 5000L
     internal val seekProgressSyncDebounceMs = 700L

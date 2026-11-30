@@ -105,6 +105,7 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
         // seek to be silently skipped — the player would start from 0:00
         // or hang in buffering after a late seek.
         val partyPositionMs = partyResumePositionMs()
+        val cardResume = takeLaunchResumeProgress()
         if (streamFallbackResumePosition != null) {
             pendingResumeProgress = null
             _uiState.update { it.copy(pendingSeekPosition = streamFallbackResumePosition) }
@@ -116,7 +117,11 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
                 phase = "loading_saved_progress",
                 message = context.getString(com.nuvio.tv.R.string.player_loading_preparing)
             )
-            loadSavedProgressSuspend(currentSeason, currentEpisode)
+            PlayerStartupWaits.resume(
+                cardResume = cardResume,
+                useCardResume = { pendingResumeProgress = it },
+                loadSaved = { loadSavedProgressSuspend(currentSeason, currentEpisode) }
+            )
         }
         recordLoadingDiagnosticEvent(
             phase = "initializing_player",
@@ -124,6 +129,21 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
         )
         initializePlayer(playbackUrl, playbackHeaders, startPaused = streamFallbackResumePosition != null && streamFallbackStartPaused)
     }
+}
+
+/** The Continue Watching resume point, given once and only to the episode it was launched for. */
+private fun PlayerRuntimeController.takeLaunchResumeProgress(): com.nuvio.tv.domain.model.WatchProgress? {
+    val resume = pendingLaunchResume ?: return null
+    if (currentVideoId != videoId || currentSeason != initialSeason || currentEpisode != initialEpisode) return null
+    pendingLaunchResume = null
+    return resume.toWatchProgress(
+        contentId = contentId ?: return null,
+        contentType = contentType.orEmpty(),
+        name = contentName ?: title,
+        videoId = currentVideoId.orEmpty(),
+        season = currentSeason,
+        episode = currentEpisode
+    )
 }
 
 private fun String.safeScrobbleHost(): String {

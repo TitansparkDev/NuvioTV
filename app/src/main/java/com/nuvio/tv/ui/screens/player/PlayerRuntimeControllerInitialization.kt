@@ -69,6 +69,7 @@ import com.nuvio.tv.core.player.BitrateAwareLoadControl
 import com.nuvio.tv.core.player.DolbyVisionConversionConfig
 import com.nuvio.tv.core.player.DolbyVisionConversionStats
 import com.nuvio.tv.core.player.DolbyVisionExtractorsFactory
+import com.nuvio.tv.core.player.FrameRateUtils
 import com.nuvio.tv.core.player.DoviBridge
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
 import com.nuvio.tv.core.tracking.TrackingScrobbleAction
@@ -94,10 +95,8 @@ import kotlin.math.min
 import androidx.media3.common.Tracks
 
 
-private const val MPV_AFR_SETTLE_DELAY_MS = 2_000L
 private const val AUDIO_DELAY_REFRESH_DEBOUNCE_MS = 120L
 private const val PLAYER_RELEASE_TIMEOUT_MS = 3000L
-private const val PLAYER_REBUILD_SETTLE_DELAY_MS = 120L
 private const val ADAPTIVE_QUALITY_INCREASE_MIN_DURATION_MS = 2_000
 private const val ADAPTIVE_INITIAL_BITRATE_ESTIMATE_BPS = 25_000_000L
 
@@ -160,6 +159,7 @@ private fun PlayerRuntimeController.disposeExoPlayerBeforeRebuild() {
     notifyAudioSessionUpdate(false)
     releaseMediaSession()
     _exoPlayer?.let { player ->
+        engineReleaseSettle.onEngineReleased()
         runCatching { player.playWhenReady = false }
         runCatching { player.pause() }
         runCatching { player.stop() }
@@ -233,7 +233,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
             hasTriedDv7HevcFallback = false
             forceDv7ToHevc = false
-            mpvDelayStartAfterAfrSwitch = false
+            mpvAwaitedDisplayMode = null
             playerInitializationStartedAtMs = System.currentTimeMillis()
             // Reset per playback; only the ExoPlayer custom-buffer path sets a real value.
             effectiveBackBufferDurationMs = 0
@@ -334,7 +334,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             if (effectiveInternalPlayerEngine == InternalPlayerEngine.MVP_PLAYER) {
                 mpvInitializationInProgress = true
                 try {
-                    val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS) {
+                    val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_AWAIT_CEILING_MS) {
                         afrJob.await()
                     }
                     if (awaitedAfr == null) {
@@ -343,9 +343,9 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
                     // A switch or release during the preflight replaced this start-up.
                     if (!afrPreflightGate.isCurrent(afrPreflightToken)) return@launch
-                    if (mpvDelayStartAfterAfrSwitch) {
-                        Log.d(PlayerRuntimeController.TAG, "AFR display mode switched; delaying MPV start by ${MPV_AFR_SETTLE_DELAY_MS}ms")
-                        delay(MPV_AFR_SETTLE_DELAY_MS)
+                    mpvAwaitedDisplayMode?.let { requested ->
+                        val shown = FrameRateUtils.awaitDisplayMode(context, requested)
+                        Log.d(PlayerRuntimeController.TAG, "AFR display mode switch before MPV start: shown=$shown")
                     }
                     setLoadingStatus(
                         phase = "mpv_buffering",
@@ -674,7 +674,7 @@ internal fun PlayerRuntimeController.initializePlayer(
             isVc1TrackSelectionBypassActiveForCurrentPlayback = vc1TrackSelectionBypassActive
 
             val startupSubtitlePreparation = prepareStreamStartSubtitles(playerSettings)
-            val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS) {
+            val awaitedAfr = withTimeoutOrNull(AFR_PREFLIGHT_AWAIT_CEILING_MS) {
                 afrJob.await()
             }
             if (awaitedAfr == null) {
@@ -1060,7 +1060,8 @@ internal fun PlayerRuntimeController.initializePlayer(
             }
 
             disposeExoPlayerBeforeRebuild()
-            delay(PLAYER_REBUILD_SETTLE_DELAY_MS)
+            val settleDelayMs = engineReleaseSettle.takeSettleDelayMs()
+            if (settleDelayMs > 0L) delay(settleDelayMs)
             if (!afrPreflightGate.isCurrent(afrPreflightToken)) return@launch
             // Left the foreground while preparing: build on return instead of claiming a decoder
             // the foreground app may need. The resume rebuild uses currentStreamUrl.
@@ -1197,6 +1198,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 playWhenReady = false
                 com.nuvio.tv.core.usenet.UsenetStartupDiagnostics.attach(this, context)
                 com.nuvio.tv.core.usenet.UsenetStartupDiagnostics.mark(currentStreamUrl, "prepare")
+                PlaybackStartTrace.mark(StartPhase.PLAYER_PREPARE)
                 prepare()
 
                 addListener(object : Player.Listener {
@@ -1877,6 +1879,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                             reuseEvaluation = decoderReuseEvaluation
                         )
                         onVideoInputFormatForHdr(format)
+                        onEngineVideoFrameRate(format.frameRate, format.width, format.height)
                     }
 
                     override fun onVideoSizeChanged(eventTime: AnalyticsListener.EventTime, videoSize: androidx.media3.common.VideoSize) {

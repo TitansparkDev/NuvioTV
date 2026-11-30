@@ -140,7 +140,6 @@ class StreamScreenViewModel @Inject constructor(
     private val usenetPrefetchOwner = Any()
     private var usenetSelectionStarted = false
     private var sourceChipErrorDismissJob: Job? = null
-    private var pendingCacheSaveJob: Job? = null
     private var streamBadgePresentationJob: Job? = null
     private var streamFilterExpandJob: Job? = null
     private var streamFilterFullList: List<Stream> = emptyList()
@@ -1505,7 +1504,7 @@ class StreamScreenViewModel @Inject constructor(
             filename = result.filename ?: cached.filename,
             videoSize = result.videoSize ?: cached.videoSize
         )
-        pendingCacheSaveJob = viewModelScope.launch {
+        LastLinkSaves.launch {
             streamLinkCacheDataStore.save(
                 contentKey = streamCacheKey,
                 url = fresh.url,
@@ -1712,7 +1711,7 @@ class StreamScreenViewModel @Inject constructor(
                 StreamSidecarSubtitles.set(result.url, stream.subtitles)
                 // Save resolved URL to cache for reuse last link
                 if (!result.url.isNullOrBlank()) {
-                    pendingCacheSaveJob = viewModelScope.launch {
+                    LastLinkSaves.launch {
                         val identity = directDebridResolver.identityOf(stream, season, episode, result.filename)
                         if (identity == null) {
                             // It could only be replayed, which a debrid link never is.
@@ -2092,7 +2091,7 @@ class StreamScreenViewModel @Inject constructor(
 
         val url = playbackInfo.url
         if (saveLastLink && !url.isNullOrBlank() && !playbackInfo.isExternal) {
-            pendingCacheSaveJob = viewModelScope.launch {
+            LastLinkSaves.launch {
                 // A link resolved ahead of the choice is a debrid link too.
                 val debridLink = stream.hasDebridDeliveryLink()
                 val identity = if (debridLink) directDebridResolver.identityOf(stream, season, episode) else null
@@ -2131,12 +2130,12 @@ class StreamScreenViewModel @Inject constructor(
     private fun saveUsenetLastLink(stream: Stream) {
         val nzbUrl = stream.nzbUrl ?: return
         if (stream.addonName != com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME) return
-        pendingCacheSaveJob = viewModelScope.launch {
+        LastLinkSaves.launch save@{
             // The link cache is not encrypted: the link is kept without its indexer's API key.
             // Without the sources to find the key in it, the link is not kept at all.
             val sources = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { usenetSourceSettings.read() }.getOrNull()
-            } ?: return@launch
+            } ?: return@save
             streamLinkCacheDataStore.save(
                 contentKey = streamCacheKey,
                 url = "",
@@ -2152,10 +2151,6 @@ class StreamScreenViewModel @Inject constructor(
                 usenetEpisode = stream.usenetEpisode
             )
         }
-    }
-
-    suspend fun awaitStreamLinkCacheSave() {
-        pendingCacheSaveJob?.join()
     }
 
     private suspend fun persistBingeGroupForPlayback(playbackInfo: StreamPlaybackInfo) {

@@ -1066,6 +1066,7 @@ app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerSidecarSubtitles.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStallWatchdogPolicy.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStartupLoadingPolicy.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStartupPlaybackPolicy.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStartupWaits.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStreamRouteState.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerStreamType.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerSubtitleCueParser.kt
@@ -1271,6 +1272,7 @@ app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesCard.kt
 app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetSourcesViewModel.kt
 app/src/main/java/com/nuvio/tv/ui/screens/settings/UsenetStatsCard.kt
 app/src/main/java/com/nuvio/tv/ui/screens/stream/DirectAutoPlayWatchdogPolicy.kt
+app/src/main/java/com/nuvio/tv/ui/screens/stream/LastLinkSaves.kt
 app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamProviderGrouping.kt
 app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamResumeProgress.kt
 app/src/main/java/com/nuvio/tv/ui/screens/stream/StreamScreen.kt
@@ -1993,6 +1995,7 @@ app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerPlaybackAnalyticsDiagnost
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerScrobblePolicyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerScrubRatesTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerStartupPlaybackPolicyTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerStartupWaitsTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerStreamRouteStateTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerStreamTypeTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/PlayerSubtitleUtilsMergeTest.kt

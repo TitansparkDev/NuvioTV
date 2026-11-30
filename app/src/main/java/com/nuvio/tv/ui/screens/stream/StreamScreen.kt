@@ -133,6 +133,8 @@ fun StreamScreen(
     onStreamSelected: (StreamPlaybackInfo) -> Unit,
     /** The viewer clicked a source in the list, before its link is resolved. */
     onStreamPicked: () -> Unit = {},
+    /** A source is being opened in an external player. */
+    onExternalPlayback: () -> Unit = {},
     onAutoPlayResolved: (StreamPlaybackInfo) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -197,6 +199,7 @@ fun StreamScreen(
 
     fun launchExternalPlayer(playbackInfo: StreamPlaybackInfo) {
         val url = playbackInfo.url ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else return
+        onExternalPlayback()
         scope.coroutineLaunch {
             viewModel.launchExternalPlayer(
                 playbackInfo = playbackInfo,
@@ -275,6 +278,7 @@ fun StreamScreen(
                 PlayerPreference.EXTERNAL -> {
                     val url = playbackInfo.url ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else null
                     url?.let { urlString ->
+                        onExternalPlayback()
                         scope.coroutineLaunch {
                             viewModel.launchExternalPlayer(
                                 playbackInfo = playbackInfo,
@@ -333,7 +337,6 @@ fun StreamScreen(
         // Torrent streams have url == null but carry an infoHash; navigation
         // builds a torrent:// sentinel URL downstream.
         if (playbackInfo.url != null || (playbackInfo.isTorrent && playbackInfo.infoHash != null)) {
-            viewModel.awaitStreamLinkCacheSave()
             routeAutoPlay(playbackInfo)
         }
     }
@@ -381,6 +384,7 @@ fun StreamScreen(
                     val url = playbackInfo.url ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else null
                     url?.let { urlString ->
                         Log.d("StreamScreen", "autoPlayPlaybackInfo EXTERNAL: launching player, will pop after 800ms")
+                        onExternalPlayback()
                         viewModel.launchExternalPlayer(
                             playbackInfo = playbackInfo,
                             url = urlString,

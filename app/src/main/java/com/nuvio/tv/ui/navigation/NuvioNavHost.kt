@@ -4,6 +4,7 @@ import com.nuvio.tv.ui.theme.NuvioMotion
 import com.nuvio.tv.ui.components.PlaybackAvailabilityProvider
 import com.nuvio.tv.ui.components.LocalPlaybackAvailability
 import com.nuvio.tv.ui.components.canStream
+import android.os.Bundle
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.nuvio.tv.R
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavHostController
@@ -68,6 +70,7 @@ import com.nuvio.tv.ui.screens.settings.ThemeSettingsScreen
 import com.nuvio.tv.ui.screens.settings.TrackingSettingsScreen
 import com.nuvio.tv.ui.screens.settings.TmdbSettingsScreen
 import com.nuvio.tv.ui.screens.stream.StreamScreen
+import com.nuvio.tv.ui.screens.player.LaunchResume
 import com.nuvio.tv.ui.screens.home.ContinueWatchingItem
 import com.nuvio.tv.ui.screens.account.AuthQrSignInScreen
 import com.nuvio.tv.ui.screens.cast.CastDetailScreen
@@ -103,6 +106,30 @@ private fun tracePlaybackStart(entry: StartEntry) {
     PlaybackStartTrace.begin(entry)
     PlaybackStartTrace.mark(StartPhase.PLAY_PRESSED)
 }
+
+private fun resumeNavArguments() = listOf(
+    LaunchResume.POSITION_ARG,
+    LaunchResume.DURATION_ARG,
+    LaunchResume.PERCENT_ARG
+).map { name ->
+    navArgument(name) {
+        type = NavType.StringType
+        nullable = true
+        defaultValue = null
+    }
+}
+
+/**
+ * The Continue Watching resume point a stream screen was opened with, for its first playback only:
+ * after that, coming back to the list must resume from what has been watched since.
+ */
+private fun takeStreamResume(arguments: Bundle?, savedState: SavedStateHandle): LaunchResume? {
+    if (savedState.get<Boolean>(LAUNCH_RESUME_USED_STATE_KEY) == true) return null
+    savedState[LAUNCH_RESUME_USED_STATE_KEY] = true
+    return LaunchResume.fromRoute { arguments?.getString(it) }
+}
+
+private const val LAUNCH_RESUME_USED_STATE_KEY = "launchResumeUsed"
 
 // Root destinations carry the legacy sidebar inset themselves so the NavHost container
 // keeps a constant width while navigating between root and non-root routes.
@@ -269,7 +296,8 @@ private fun PlaybackNavHost(
                         returnToDetailOnBack = item.progress.contentType.equals("series", ignoreCase = true),
                         returnToHomeOnBack = true,
                         startFromBeginning = startFromBeginning,
-                        contentLanguage = item.contentLanguage
+                        contentLanguage = item.contentLanguage,
+                        resume = if (startFromBeginning) null else LaunchResume.from(item.progress)
                     )
                     is ContinueWatchingItem.NextUp -> Screen.Stream.createRoute(
                         videoId = item.info.videoId,
@@ -616,7 +644,7 @@ private fun PlaybackNavHost(
                     nullable = true
                     defaultValue = null
                 }
-            )
+            ) + resumeNavArguments()
         ) { backStackEntry ->
             val streamArgs = backStackEntry.arguments
             val streamSavedState = backStackEntry.savedStateHandle
@@ -670,6 +698,8 @@ private fun PlaybackNavHost(
                     }
                 },
                 onStreamPicked = { tracePlaybackStart(StartEntry.STREAM_PICKER) },
+                // The external player saves its own progress, which is then newer than the card's.
+                onExternalPlayback = { takeStreamResume(streamArgs, streamSavedState) },
                 onStreamSelected = { playbackInfo ->
                     val streamUrl = playbackInfo.url
                         ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else null
@@ -710,7 +740,8 @@ private fun PlaybackNavHost(
                                 audioDelayMs = playbackInfo.audioDelayMs,
                                 audioDelayLanguage = playbackInfo.audioDelayLanguage,
                                 clearKeys = playbackInfo.clearKeys,
-                                streamType = playbackInfo.streamType
+                                streamType = playbackInfo.streamType,
+                                resume = takeStreamResume(streamArgs, streamSavedState)
                             )
                         )
                     }
@@ -756,7 +787,8 @@ private fun PlaybackNavHost(
                                 audioDelayLanguage = playbackInfo.audioDelayLanguage,
                                 clearKeys = playbackInfo.clearKeys,
                                 fromLinkCache = playbackInfo.fromLinkCache,
-                                streamType = playbackInfo.streamType
+                                streamType = playbackInfo.streamType,
+                                resume = takeStreamResume(streamArgs, streamSavedState)
                             )
                         ) {
                             popUpTo(Screen.Stream.route) { inclusive = true }
@@ -939,7 +971,7 @@ private fun PlaybackNavHost(
                     nullable = true
                     defaultValue = null
                 }
-            )
+            ) + resumeNavArguments()
         ) { backStackEntry ->
             fun popBackToStream(): Boolean {
                 val autoPlayNavigation = backStackEntry.arguments

@@ -2,8 +2,17 @@ package com.nuvio.tv.ui.screens.player
 
 import com.nuvio.tv.core.player.FrameRateUtils
 import com.nuvio.tv.data.local.FrameRateMatchingMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,6 +26,7 @@ import org.junit.Test
  * - cache lookup key ingredients
  * - timeout constants (documenting the 0.7.10 → current change)
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AfrPreflightPolicyTest {
 
     private companion object {
@@ -30,13 +40,136 @@ class AfrPreflightPolicyTest {
         assertEquals(15_000L, AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS)
         assertEquals(10_000L, AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS)
         assertEquals(5_000L, AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS)
-        assertEquals(18_000L, AFR_PREFLIGHT_TOTAL_TIMEOUT_MS)
+        assertEquals(4_000L, AFR_PREFLIGHT_TOTAL_TIMEOUT_MS)
         assertEquals(2_000L, AFR_PREFLIGHT_MIN_STAGE_MS)
-        // User-facing await must not grow with cold-CDN retries; warmup is inside OkHttp.
-        assertTrue(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS >= AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS)
+        // The start-up guard must outlast the cold probe, or it would cut a display switch short.
+        assertTrue(AFR_PREFLIGHT_AWAIT_CEILING_MS > AFR_PREFLIGHT_TOTAL_TIMEOUT_MS)
         assertTrue(AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS < LEGACY_0_7_10_NEXTLIB_TIMEOUT_MS)
         assertTrue(AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS < LEGACY_0_7_10_FALLBACK_TIMEOUT_MS)
         assertEquals(262_144L, FrameRateUtils.AFR_CDN_WARMUP_MAX_BYTES)
+    }
+
+    @Test
+    fun `a cold probe stops at 4 s without a switch and the late switch is requested once`() = runTest {
+        val gate = AfrPreflightGate()
+        val lateSwitch = LateAfrSwitch()
+        val token = gate.token()
+
+        // Like the extractor probes, this one ignores cancellation.
+        val detection = AfrPreflightPolicy.probeWithinBudget<Float>(
+            dispatcher = StandardTestDispatcher(testScheduler)
+        ) {
+            withContext(NonCancellable) { delay(18_000L) }
+            23.976f
+        }
+        assertNull(detection)
+        assertEquals(4_000L, currentTime)
+
+        lateSwitch.arm(token, resolutionMatchingEnabled = true)
+        assertNull(lateSwitch.take(null, gate::isCurrent))
+        assertNull("a format without a frame rate", lateSwitch.take(-1f, gate::isCurrent))
+        assertEquals(
+            LateAfrSwitch.Request(23.976f, resolutionMatchingEnabled = true, preflightToken = token),
+            lateSwitch.take(23.976f, gate::isCurrent)
+        )
+        assertNull(lateSwitch.take(23.976f, gate::isCurrent))
+    }
+
+    @Test
+    fun `a cold probe that answers in time is used when it answers`() = runTest {
+        val detection = AfrPreflightPolicy.probeWithinBudget(
+            dispatcher = StandardTestDispatcher(testScheduler)
+        ) {
+            delay(900L)
+            25f
+        }
+
+        assertEquals(25f, detection!!, 0f)
+        assertEquals(900L, currentTime)
+    }
+
+    @Test
+    fun `no late switch is owed unless armed, or once the stream has changed`() {
+        val gate = AfrPreflightGate()
+        val lateSwitch = LateAfrSwitch()
+        assertNull(lateSwitch.take(24f, gate::isCurrent))
+
+        lateSwitch.arm(gate.token(), resolutionMatchingEnabled = false)
+        gate.cancel()
+        assertNull(lateSwitch.take(24f, gate::isCurrent))
+        assertFalse(lateSwitch.isArmed)
+
+        lateSwitch.arm(gate.token(), resolutionMatchingEnabled = false)
+        lateSwitch.disarm()
+        assertNull(lateSwitch.take(24f, gate::isCurrent))
+    }
+
+    @Test
+    fun `probe stages share what is left of the total`() {
+        assertEquals(4_000L, AfrPreflightPolicy.stageBudgetMs(AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS, 4_000L))
+        assertEquals(2_500L, AfrPreflightPolicy.stageBudgetMs(AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS, 2_500L))
+        assertNull(AfrPreflightPolicy.stageBudgetMs(AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS, 1_999L))
+    }
+
+    @Test
+    fun `mpv frame rate prefers the container and trusts the estimate only with a frame on screen`() {
+        assertEquals(25f, AfrPreflightPolicy.mpvFrameRate(25.0, 24.0, false)!!, 0f)
+        assertNull(AfrPreflightPolicy.mpvFrameRate(null, 24.0, false))
+        assertEquals(24f, AfrPreflightPolicy.mpvFrameRate(0.0, 24.0, true)!!, 0f)
+        assertNull(AfrPreflightPolicy.mpvFrameRate(1000.0, 1.0, true))
+    }
+
+    @Test
+    fun `a display already showing the requested mode is not waited for`() = runTest {
+        var unregistered = false
+
+        val shown = FrameRateUtils.awaitDisplayChange(isShowing = { true }) { { unregistered = true } }
+
+        assertTrue(shown)
+        assertTrue(unregistered)
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
+    fun `the display wait ends on the change that shows the requested mode`() = runTest {
+        var showing = false
+        var onChanged: () -> Unit = {}
+        launch {
+            delay(300L)
+            onChanged() // an unrelated change
+            delay(400L)
+            showing = true
+            onChanged()
+        }
+
+        val shown = FrameRateUtils.awaitDisplayChange(isShowing = { showing }) { listener ->
+            onChanged = listener
+            ({})
+        }
+
+        assertTrue(shown)
+        assertEquals(700L, currentTime)
+    }
+
+    @Test
+    fun `the display wait gives up after 2 s`() = runTest {
+        var unregistered = false
+
+        val shown = FrameRateUtils.awaitDisplayChange(isShowing = { false }) { { unregistered = true } }
+
+        assertFalse(shown)
+        assertTrue(unregistered)
+        assertEquals(2_000L, currentTime)
+    }
+
+    @Test
+    fun `the requested mode is matched by id, or by size and refresh rate together`() {
+        val requested = FrameRateUtils.RequestedDisplayMode(0, modeId = 3, width = 3840, height = 2160, refreshRate = 23.976f)
+
+        assertTrue(FrameRateUtils.isShowingRequestedMode(requested, 3, 3840, 2160, 23.976f))
+        assertTrue(FrameRateUtils.isShowingRequestedMode(requested, 9, 3840, 2160, 23.976f))
+        assertFalse(FrameRateUtils.isShowingRequestedMode(requested, 9, 1920, 1080, 23.976f))
+        assertFalse(FrameRateUtils.isShowingRequestedMode(requested, 1, 3840, 2160, 60f))
     }
 
     @Test

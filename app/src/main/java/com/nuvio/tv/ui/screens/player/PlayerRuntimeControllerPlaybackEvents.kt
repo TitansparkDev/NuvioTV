@@ -485,6 +485,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                             }
                         }
                     maybeRunMpvStartupWatchdog(view)
+                    applyMpvLateAfrSwitch(view)
                     if (playerDuration > lastKnownDuration) {
                         lastKnownDuration = playerDuration
                     }

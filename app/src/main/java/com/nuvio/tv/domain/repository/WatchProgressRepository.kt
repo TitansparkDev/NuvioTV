@@ -44,6 +44,17 @@ interface WatchProgressRepository {
     ): Flow<WatchProgress?> = getEpisodeProgress(contentId, season, episode)
     
     /**
+     * The progress stored on this device, which never waits for a tracking provider. [season] and
+     * [episode] are both set for an episode.
+     */
+    fun getLocalProgress(
+        contentId: String,
+        season: Int?,
+        episode: Int?,
+        profileId: Int
+    ): Flow<WatchProgress?> = flowOf(null)
+
+    /**
      * Get all episode progress for a series as a map of (season, episode) to progress
      */
     fun getAllEpisodeProgress(contentId: String): Flow<Map<Pair<Int, Int>, WatchProgress>>

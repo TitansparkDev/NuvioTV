@@ -229,6 +229,16 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         return mpv.getPropertyDouble("demuxer-cache-duration") ?: 0.0
     }
 
+    fun containerFrameRate(): Double? =
+        if (initialized) mpv.getPropertyDouble("container-fps") else null
+
+    fun estimatedFrameRate(): Double? =
+        if (initialized) mpv.getPropertyDouble("estimated-vf-fps") else null
+
+    fun videoWidthPx(): Int? = if (initialized) mpv.getPropertyInt("width") else null
+
+    fun videoHeightPx(): Int? = if (initialized) mpv.getPropertyInt("height") else null
+
     fun isCoreIdleNow(): Boolean {
         if (!initialized) return false
         return mpv.getPropertyBoolean("core-idle") == true

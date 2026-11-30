@@ -591,15 +591,26 @@ internal suspend fun PlayerRuntimeController.loadSavedProgressSuspend(season: In
     pendingResumeProgress = null
     val local = if (isCloudLibraryPlayback) {
         loadCloudLibraryResumeProgress()
-    } else if (season != null && episode != null) {
-        watchProgressRepository.getEpisodeProgress(
-            progressContentId!!,
-            season,
-            episode,
-            profileId
-        ).firstOrNull()
     } else {
-        watchProgressRepository.getProgress(progressContentId!!, profileId).firstOrNull()
+        // A tracking provider can take seconds to answer; start-up only waits so long for it.
+        PlayerStartupWaits.firstProgressOrLocal(
+            first = {
+                if (season != null && episode != null) {
+                    watchProgressRepository.getEpisodeProgress(
+                        progressContentId!!,
+                        season,
+                        episode,
+                        profileId
+                    ).firstOrNull()
+                } else {
+                    watchProgressRepository.getProgress(progressContentId!!, profileId).firstOrNull()
+                }
+            },
+            local = {
+                watchProgressRepository.getLocalProgress(progressContentId!!, season, episode, profileId)
+                    .firstOrNull()
+            }
+        )
     }
     val progress = newerServerProgress(local)
 
