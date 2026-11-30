@@ -10,11 +10,15 @@ import com.nuvio.tv.core.debrid.DebridStreamPresentation
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
 import com.nuvio.tv.core.debrid.DirectDebridResolver
 import com.nuvio.tv.core.debrid.DirectDebridStreamPreparer
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.plugin.PluginManager
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.torrent.TorrentSettings
 import com.nuvio.tv.core.torrent.TorrentService
 import com.nuvio.tv.core.torrent.TorrentState
+import com.nuvio.tv.core.player.AutoPlayDecisionDriver
+import com.nuvio.tv.core.player.AutoPlayEarlyDecision
 import com.nuvio.tv.core.player.StreamAutoPlayPolicy
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.tracking.TrackingMediaKind
@@ -44,6 +48,7 @@ import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.MetaRepository
 import com.nuvio.tv.domain.repository.StreamRepository
+import com.nuvio.tv.domain.repository.StreamSearchProgress
 import com.nuvio.tv.domain.repository.WatchProgressRepository
 import com.nuvio.tv.ui.components.SourceChipItem
 import com.nuvio.tv.ui.components.SourceChipStatus
@@ -56,6 +61,7 @@ import com.nuvio.tv.ui.util.localizedGenreLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -70,7 +76,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -602,6 +610,9 @@ class StreamScreenViewModel @Inject constructor(
                 contentId?.let { bingeGroupCacheDataStore.getInfoHash(it) }
             } else null
 
+            var autoSelectTriggered = false
+            var timeoutElapsed = false
+
             fun applySuccess(addonStreamGroups: List<AddonStreams>, isAllLoaded: Boolean) {
                 val orderedAddonStreams = StreamAutoPlaySelector.orderAddonStreams(
                     addonStreamGroups,
@@ -717,6 +728,14 @@ class StreamScreenViewModel @Inject constructor(
                 }
                 if (selectedAutoPlayStream != null) {
                     resolvedAutoPlayTarget = true
+                    PlaybackStartTrace.mark(
+                        StartPhase.AUTOPLAY_DECIDED,
+                        when {
+                            earlyBingeGroupMatch != null -> "binge_group"
+                            timeoutElapsed -> "timer"
+                            else -> "all_finished"
+                        }
+                    )
                 }
 
                 val currentFilter = _uiState.value.selectedAddonFilter
@@ -801,8 +820,6 @@ class StreamScreenViewModel @Inject constructor(
             )
 
             var lastSuccessData: List<AddonStreams>? = null
-            var autoSelectTriggered = false
-            var timeoutElapsed = false
             val debridPreparationUpdates = MutableStateFlow<List<AddonStreams>>(emptyList())
             var debridPreparationUsed = false
             launch(kotlinx.coroutines.Dispatchers.Default) {
@@ -839,6 +856,55 @@ class StreamScreenViewModel @Inject constructor(
                 debridPreparationUpdates.value = streamGroups
             }
 
+            // With "Wait for: chosen add-ons" the driver, not the timer, ends the wait. The
+            // longest wait stays its limit; unlimited keeps the hard timeout.
+            val decisionDriver = if (directFlowActive && !resolvedAutoPlayTarget && !autoPlayHandledForSession &&
+                AutoPlayEarlyDecision.appliesTo(
+                    playerSettings.streamAutoPlayWaitMode,
+                    playerSettings.streamAutoPlayMode,
+                    playerSettings.streamAutoPlayTimeoutSeconds
+                )
+            ) {
+                AutoPlayDecisionDriver(
+                    waitMode = playerSettings.streamAutoPlayWaitMode,
+                    autoPlayMode = playerSettings.streamAutoPlayMode,
+                    waitSources = playerSettings.streamAutoPlayWaitSources,
+                    fastStart = playerSettings.autoPlayFastStart,
+                    capMs = if (isUnlimitedTimeout) {
+                        DIRECT_AUTOPLAY_HARD_TIMEOUT_MS
+                    } else {
+                        playerSettings.streamAutoPlayTimeoutSeconds * 1_000L
+                    }
+                )
+            } else null
+            val answeredResults = MutableStateFlow<List<AddonStreams>?>(null)
+            val searchProgressHandle = CompletableDeferred<StateFlow<StreamSearchProgress>>()
+            var firstSourceTraced = false
+
+            fun startAutoPlay(stream: Stream) {
+                resolvedAutoPlayTarget = true
+                autoSelectTriggered = true
+                updateUiStateIfChanged {
+                    it.copy(
+                        autoPlayStream = stream,
+                        showDirectAutoPlayOverlay = true
+                    )
+                }
+            }
+
+            fun showPickerWithoutAutoPlay() {
+                autoPlayHandledForSession = true
+                directAutoPlayFlowEnabledForSession = false
+                updateUiStateIfChanged {
+                    it.copy(
+                        isDirectAutoPlayFlow = false,
+                        showDirectAutoPlayOverlay = false,
+                        directAutoPlayMessage = null
+                    )
+                }
+            }
+
+            PlaybackStartTrace.mark(StartPhase.SEARCH_STARTED)
             val streamLoadInner = launch {
                 streamRepository.getStreamsFromAllAddons(
                     type = contentType,
@@ -852,6 +918,12 @@ class StreamScreenViewModel @Inject constructor(
                     when (result) {
                         is NetworkResult.Success -> {
                             lastSuccessData = result.data
+                            if (!firstSourceTraced) {
+                                result.data.firstOrNull()?.let { group ->
+                                    firstSourceTraced = true
+                                    PlaybackStartTrace.mark(StartPhase.FIRST_SOURCE_ANSWERED, group.addonName)
+                                }
+                            }
                             applySuccess(result.data, isAllLoaded = false)
                             launchDirectDebridPreparationIfNeeded(result.data)
 
@@ -875,15 +947,7 @@ class StreamScreenViewModel @Inject constructor(
                                         }
                                     }
                                     if (!hasCheckingTorrents) {
-                                        autoPlayHandledForSession = true
-                                        directAutoPlayFlowEnabledForSession = false
-                                        updateUiStateIfChanged {
-                                            it.copy(
-                                                isDirectAutoPlayFlow = false,
-                                                showDirectAutoPlayOverlay = false,
-                                                directAutoPlayMessage = null
-                                            )
-                                        }
+                                        showPickerWithoutAutoPlay()
                                     }
                                 }
                             } else if (directFlowActive && persistedBingeGroup != null) {
@@ -908,14 +972,8 @@ class StreamScreenViewModel @Inject constructor(
                                     bingeGroupOnly = true
                                 )
                                 if (earlyMatch != null) {
-                                    resolvedAutoPlayTarget = true
-                                    autoSelectTriggered = true
-                                    updateUiStateIfChanged {
-                                        it.copy(
-                                            autoPlayStream = earlyMatch,
-                                            showDirectAutoPlayOverlay = true
-                                        )
-                                    }
+                                    PlaybackStartTrace.mark(StartPhase.AUTOPLAY_DECIDED, "binge_group")
+                                    startAutoPlay(earlyMatch)
                                 }
                             }
                         }
@@ -944,6 +1002,14 @@ class StreamScreenViewModel @Inject constructor(
                                     }
                                 )
                             }
+                        }
+                    }
+                    if (decisionDriver != null) {
+                        if (result is NetworkResult.Success) answeredResults.value = result.data
+                        // The search is held from its first delivery on.
+                        if (!searchProgressHandle.isCompleted) {
+                            streamRepository.searchProgress(contentType, videoId, season, episode)
+                                ?.let { searchProgressHandle.complete(it) }
                         }
                     }
                 }
@@ -978,8 +1044,44 @@ class StreamScreenViewModel @Inject constructor(
             // - unlimited: check each addon response as it arrives; if a match
             //   is found use it immediately; otherwise keep waiting until all
             //   addons finish or the hard timeout (60s) forces a fallback.
+            var waitedOutHardTimeout = false
             val timeoutMs = playerSettings.streamAutoPlayTimeoutSeconds * 1_000L
-            if (PlayerSettings.isBoundedTimeout(playerSettings.streamAutoPlayTimeoutSeconds)) {
+            if (decisionDriver != null) {
+                val outcome = decisionDriver.await(
+                    results = answeredResults,
+                    progress = flow { emitAll(searchProgressHandle.await()) }
+                ) { groups ->
+                    // The same selection the longest wait makes.
+                    StreamAutoPlaySelector.selectAutoPlayStream(
+                        streams = StreamAutoPlaySelector.orderAddonStreams(groups, sourceOrder, preferredServerNames)
+                            .flatMap { it.streams },
+                        mode = playerSettings.streamAutoPlayMode,
+                        regexPattern = playerSettings.streamAutoPlayRegex,
+                        source = playerSettings.streamAutoPlaySource,
+                        installedAddonNames = installedAddonOrder.toSet(),
+                        selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
+                        selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
+                        preferredBingeGroup = persistedBingeGroup,
+                        preferBingeGroupInSelection = persistedBingeGroup != null
+                    )
+                }
+                // A binge group match, a finished search or a failed one may have settled it.
+                val stillUndecided = !autoSelectTriggered && !resolvedAutoPlayTarget &&
+                    !autoPlayHandledForSession && directAutoPlayFlowEnabledForSession
+                when (outcome) {
+                    is AutoPlayDecisionDriver.Outcome.Decision -> if (stillUndecided) {
+                        PlaybackStartTrace.mark(StartPhase.AUTOPLAY_DECIDED, outcome.reason.traceWord)
+                        startAutoPlay(outcome.stream)
+                    }
+                    AutoPlayDecisionDriver.Outcome.NoMatch -> if (stillUndecided) {
+                        PlaybackStartTrace.mark(StartPhase.AUTOPLAY_DECIDED, "no_match")
+                        autoSelectTriggered = true
+                        showPickerWithoutAutoPlay()
+                        externalPlaybackTracker.releaseAutoNextOverlay(forceRelease = true)
+                    }
+                    AutoPlayDecisionDriver.Outcome.TimedOut -> waitedOutHardTimeout = isUnlimitedTimeout
+                }
+            } else if (PlayerSettings.isBoundedTimeout(playerSettings.streamAutoPlayTimeoutSeconds)) {
                 delay(timeoutMs)
             }
             timeoutElapsed = true
@@ -1006,15 +1108,7 @@ class StreamScreenViewModel @Inject constructor(
                     }
                 } == true
                 if (!hasCheckingTorrents) {
-                    autoPlayHandledForSession = true
-                    directAutoPlayFlowEnabledForSession = false
-                    updateUiStateIfChanged {
-                        it.copy(
-                            isDirectAutoPlayFlow = false,
-                            showDirectAutoPlayOverlay = false,
-                            directAutoPlayMessage = null
-                        )
-                    }
+                    showPickerWithoutAutoPlay()
                 }
             }
 
@@ -1024,7 +1118,9 @@ class StreamScreenViewModel @Inject constructor(
             // teardown so the user lands in the manual stream list with whatever
             // results have already arrived.
             if (directFlowActive) {
-                delay(DIRECT_AUTOPLAY_HARD_TIMEOUT_MS)
+                // An unlimited wait for chosen add-ons has already run this long. A target picked
+                // just now still gets the full time to start before it counts as stuck.
+                if (!waitedOutHardTimeout || resolvedAutoPlayTarget) delay(DIRECT_AUTOPLAY_HARD_TIMEOUT_MS)
                 // A resolved target that never actually started playback (e.g. a dead
                 // Reuse Last Link) leaves the loader up, since every earlier teardown is
                 // gated on !resolvedAutoPlayTarget. Only stuck if still foregrounded: a

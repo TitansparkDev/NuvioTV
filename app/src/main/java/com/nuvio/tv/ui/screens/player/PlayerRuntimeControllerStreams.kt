@@ -5,7 +5,11 @@ import android.net.Uri
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.core.player.AutoPlayDecisionDriver
+import com.nuvio.tv.core.player.AutoPlayEarlyDecision
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.StreamAutoPlayMode
@@ -17,16 +21,23 @@ import com.nuvio.tv.domain.model.scraperIdFromPluginBingeGroup
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.enabledAddons
+import com.nuvio.tv.domain.repository.StreamSearchProgress
 import com.nuvio.tv.ui.components.SourceChipItem
 import com.nuvio.tv.ui.components.SourceChipStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Hard ceiling for next-episode stream search to prevent hanging forever. */
@@ -2283,7 +2294,13 @@ internal fun PlayerRuntimeController.playNextEpisode(
                 }
             }
 
-            fun recordSelection(candidate: Stream) {
+            // A prefetch runs during playback and has no start to time.
+            fun traceStart(phase: StartPhase, detail: String? = null) {
+                if (!prefetchOnly) PlaybackStartTrace.mark(phase, detail)
+            }
+
+            fun recordSelection(candidate: Stream, reason: String) {
+                traceStart(StartPhase.AUTOPLAY_DECIDED, reason)
                 autoSelectTriggered = true
                 selectedStream = candidate
                 searchSettled.complete(Unit)
@@ -2292,6 +2309,29 @@ internal fun PlayerRuntimeController.playNextEpisode(
             val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
 
             val continuingPlugin = scraperIdFromPluginBingeGroup(currentStreamBingeGroup) != null
+
+            // With "Wait for: chosen add-ons" the driver ends the foreground wait. A prefetch
+            // and the manual mode keep the timer.
+            val isUnlimitedTimeout = timeoutSeconds == PlayerSettings.STREAM_AUTOPLAY_TIMEOUT_UNLIMITED
+            val decisionDriver = if (!prefetchOnly && AutoPlayEarlyDecision.appliesTo(
+                    playerSettings.streamAutoPlayWaitMode,
+                    playerSettings.streamAutoPlayMode,
+                    timeoutSeconds
+                )
+            ) {
+                AutoPlayDecisionDriver(
+                    waitMode = playerSettings.streamAutoPlayWaitMode,
+                    autoPlayMode = playerSettings.streamAutoPlayMode,
+                    waitSources = playerSettings.streamAutoPlayWaitSources,
+                    fastStart = playerSettings.autoPlayFastStart,
+                    capMs = if (isUnlimitedTimeout) NEXT_EPISODE_HARD_TIMEOUT_MS else timeoutSeconds * 1_000L
+                )
+            } else null
+            val answeredResults = MutableStateFlow<List<AddonStreams>?>(null)
+            val searchProgressHandle = CompletableDeferred<StateFlow<StreamSearchProgress>>()
+            var firstSourceTraced = false
+
+            traceStart(StartPhase.SEARCH_STARTED)
             val innerJob = launch {
                 streamRepository.getStreamsFromAllAddons(
                     type = type,
@@ -2306,6 +2346,12 @@ internal fun PlayerRuntimeController.playNextEpisode(
                     when (result) {
                         is NetworkResult.Success -> {
                             lastSuccessData = result.data
+                            if (!firstSourceTraced) {
+                                result.data.firstOrNull()?.let { group ->
+                                    firstSourceTraced = true
+                                    traceStart(StartPhase.FIRST_SOURCE_ANSWERED, group.addonName)
+                                }
+                            }
                             if (!autoSelectTriggered) {
                                 val candidate = when {
                                     timeoutElapsed -> trySelectStream(result.data)
@@ -2313,41 +2359,80 @@ internal fun PlayerRuntimeController.playNextEpisode(
                                         tryBingeGroupOnly(result.data)
                                     else -> null
                                 }
-                                if (candidate != null) recordSelection(candidate)
+                                if (candidate != null) {
+                                    recordSelection(candidate, if (timeoutElapsed) "timer" else "binge_group")
+                                }
                             }
                         }
                         is NetworkResult.Error -> lastError = result
                         NetworkResult.Loading -> Unit
                     }
+                    if (decisionDriver != null) {
+                        if (result is NetworkResult.Success) answeredResults.value = result.data
+                        // The search is held from its first delivery on.
+                        if (!searchProgressHandle.isCompleted) {
+                            streamRepository.searchProgress(type, nextVideo.id, nextVideo.season, nextVideo.episode)
+                                ?.let { searchProgressHandle.complete(it) }
+                        }
+                    }
                 }
                 // Every addon has responded: take whatever matched, then settle so
                 // the waiting code below resumes even if nothing was selected.
                 if (!autoSelectTriggered) {
-                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it) } }
+                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it, "all_finished") } }
                 }
                 searchSettled.complete(Unit)
             }
 
+            // Null when no driver waits, or when a binge group match or the end of the search
+            // settled it first; the timeout behaviour below then returns at once.
+            val waitOutcome = decisionDriver?.let { driver ->
+                val decision = async {
+                    driver.await(
+                        results = answeredResults,
+                        progress = flow { emitAll(searchProgressHandle.await()) }
+                    ) { data ->
+                        // The same selection the longest wait makes: the same release first.
+                        tryFilenameOnly(data)?.takeUnless(AutoPlayEarlyDecision::hasUnconfirmedCache)
+                            ?: trySelectStream(data)
+                    }
+                }
+                select<AutoPlayDecisionDriver.Outcome?> {
+                    searchSettled.onAwait { null }
+                    decision.onAwait { it }
+                }.also { decision.cancel() }
+            }
+            val waitedOut = waitOutcome == AutoPlayDecisionDriver.Outcome.TimedOut
+
             val timeoutMs = timeoutSeconds * 1_000L
-            if (PlayerSettings.isBoundedTimeout(timeoutSeconds)) {
+            if (waitOutcome is AutoPlayDecisionDriver.Outcome.Decision) {
+                if (!autoSelectTriggered) recordSelection(waitOutcome.stream, waitOutcome.reason.traceWord)
+                innerJob.cancel()
+            } else if (waitOutcome == AutoPlayDecisionDriver.Outcome.NoMatch) {
+                if (!autoSelectTriggered) {
+                    traceStart(StartPhase.AUTOPLAY_DECIDED, "no_match")
+                    autoSelectTriggered = true
+                }
+                innerJob.cancel()
+            } else if (PlayerSettings.isBoundedTimeout(timeoutSeconds)) {
                 // Wait for the timeout, resuming as soon as a stream is settled.
-                withTimeoutOrNull(timeoutMs) { searchSettled.await() }
+                if (!waitedOut) withTimeoutOrNull(timeoutMs) { searchSettled.await() }
                 timeoutElapsed = true
                 if (!autoSelectTriggered) {
                     // Filename match before full select — same release, any binge group.
-                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s) } }
+                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s, "timer") } }
                 }
                 if (!autoSelectTriggered) {
                     val data = lastSuccessData
                     if (data != null) {
-                        trySelectStream(data)?.let { recordSelection(it) }
+                        trySelectStream(data)?.let { recordSelection(it, "timer") }
                     } else {
                         withTimeoutOrNull(timeoutMs) { searchSettled.await() }
                         if (!autoSelectTriggered) {
-                            lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s) } }
+                            lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s, "timer") } }
                         }
                         if (!autoSelectTriggered) {
-                            lastSuccessData?.let { trySelectStream(it)?.let { s -> recordSelection(s) } }
+                            lastSuccessData?.let { trySelectStream(it)?.let { s -> recordSelection(s, "timer") } }
                         }
                     }
                 }
@@ -2356,19 +2441,19 @@ internal fun PlayerRuntimeController.playNextEpisode(
                 timeoutElapsed = true
                 withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { searchSettled.await() }
                 if (!autoSelectTriggered) {
-                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s) } }
+                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s, "timer") } }
                 }
                 if (!autoSelectTriggered) {
-                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it) } }
+                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it, "timer") } }
                 }
                 innerJob.cancel()
             } else {
-                withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { searchSettled.await() }
+                if (!waitedOut) withTimeoutOrNull(NEXT_EPISODE_HARD_TIMEOUT_MS) { searchSettled.await() }
                 if (!autoSelectTriggered) {
-                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s) } }
+                    lastSuccessData?.let { tryFilenameOnly(it)?.let { s -> recordSelection(s, "timer") } }
                 }
                 if (!autoSelectTriggered) {
-                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it) } }
+                    lastSuccessData?.let { data -> trySelectStream(data)?.let { recordSelection(it, "timer") } }
                 }
                 innerJob.cancel()
             }
