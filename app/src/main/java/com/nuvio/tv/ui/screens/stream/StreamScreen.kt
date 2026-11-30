@@ -131,6 +131,8 @@ fun StreamScreen(
     onSourceSelectionRestoreHandled: () -> Unit = {},
     onBackPress: () -> Unit,
     onStreamSelected: (StreamPlaybackInfo) -> Unit,
+    /** The viewer clicked a source in the list, before its link is resolved. */
+    onStreamPicked: () -> Unit = {},
     onAutoPlayResolved: (StreamPlaybackInfo) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -509,6 +511,7 @@ fun StreamScreen(
                     sharedStream = sharedStream,
                     partySource = partySource,
                     onSharedStreamSelected = { stream ->
+                        onStreamPicked()
                         scope.coroutineLaunch {
                             val playbackInfo = viewModel.resolveStreamForPlayback(
                                 stream = stream,
@@ -533,6 +536,7 @@ fun StreamScreen(
                         if (currentIndex >= 0) {
                             focusedStreamIndex = currentIndex
                         }
+                        onStreamPicked()
                         scope.coroutineLaunch {
                             val playbackInfo = viewModel.resolveStreamForPlayback(
                                 stream = stream,

@@ -7,6 +7,8 @@ import android.util.Log
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.SeekParameters
 import com.nuvio.tv.R
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
 import com.nuvio.tv.core.tracking.TRACKING_COMPLETION_BAR_PERCENT
 import com.nuvio.tv.core.tracking.TRACKING_SCROBBLE_DIAGNOSTIC_TAG
@@ -26,6 +28,9 @@ import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.domain.model.WatchProgress
 import java.io.IOException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -403,6 +408,27 @@ internal fun shouldTreatAsNaturalPlaybackCompletion(
 /** Streams shorter than ~2:01 are treated as error/placeholder clips, not real episodes. */
 internal fun isShortPlaceholderDuration(duration: Long): Boolean = duration in 1..120_999L
 
+/**
+ * Marks the start trace when the player screen shows an error. Watching the shown state covers
+ * both engines and every path that gives up, and stays quiet while a retry is still running.
+ */
+internal fun PlayerRuntimeController.observeStartTraceErrors() {
+    scope.launch {
+        _uiState
+            .map { it.error }
+            .distinctUntilChanged()
+            .filterNotNull()
+            .collect { PlaybackStartTrace.mark(StartPhase.ERROR, startTraceErrorClass(lastPlaybackIssueError)) }
+    }
+}
+
+/** A short reason word for the trace. Error messages are never used: they can carry links. */
+private fun startTraceErrorClass(error: PlaybackIssueErrorInput?): String =
+    error?.httpStatus?.let { "status_$it" }
+        ?: error?.errorCodeName?.removePrefix("ERROR_CODE_")?.replace("HTTP_", "")
+        ?: error?.exceptionClass?.substringAfterLast('.')?.replace("Http", "")
+        ?: "playback"
+
 internal fun PlayerRuntimeController.startProgressUpdates() {
     progressJob?.cancel()
     progressJob = scope.launch {
@@ -436,6 +462,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                                 (pos > 0L || (playingNow && !cacheBuffering && playerDuration > 0L))
                             if (firstFrameReady) {
                                 hasRenderedFirstFrame = true
+                                PlaybackStartTrace.mark(StartPhase.FIRST_FRAME)
                                 markMpvChaptersStale()
                                 recordPlayedRelease()
                                 resetMpvStartupWatchdog()

@@ -212,6 +212,7 @@ app/src/main/java/com/nuvio/tv/core/di/SupabaseModule.kt
 app/src/main/java/com/nuvio/tv/core/di/TorrentModule.kt
 app/src/main/java/com/nuvio/tv/core/di/TrackingModule.kt
 app/src/main/java/com/nuvio/tv/core/di/UsenetModule.kt
+app/src/main/java/com/nuvio/tv/core/diagnostics/PlaybackStartTrace.kt
 app/src/main/java/com/nuvio/tv/core/diagnostics/SentryInitializer.kt
 app/src/main/java/com/nuvio/tv/core/diagnostics/SentryNetworkBreadcrumbInterceptor.kt
 app/src/main/java/com/nuvio/tv/core/image/CollectionCoverNetworkClient.kt
@@ -1533,6 +1534,7 @@ app/src/main/res/values/strings.xml
 app/src/main/res/values/strings_party.xml
 app/src/main/res/values/strings_ratings.xml
 app/src/main/res/values/strings_servers.xml
+app/src/main/res/values/strings_startup_trace.xml
 app/src/main/res/values/themes.xml
 app/src/main/res/values/usenet.xml
 app/src/main/res/values/usenet_ranking.xml
@@ -1578,6 +1580,7 @@ app/src/test/java/com/nuvio/tv/core/debrid/TorboxDirectDebridResolverTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxFileSelectorTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxInstantPreservationTest.kt
 app/src/test/java/com/nuvio/tv/core/deeplink/DeepLinkParserTest.kt
+app/src/test/java/com/nuvio/tv/core/diagnostics/PlaybackStartTraceTest.kt
 app/src/test/java/com/nuvio/tv/core/image/StaleRevalidationTest.kt
 app/src/test/java/com/nuvio/tv/core/network/BackendRateLimitTest.kt
 app/src/test/java/com/nuvio/tv/core/network/ImageConnectivityTest.kt
@@ -2140,6 +2143,7 @@ org/libtorrent4j/swig/byte_vector.class
 preservation/FAST-PLAYBACK-REVIEW.md
 preservation/TORBOX-INSTANT.md
 release_test_cases.csv
+scripts/check-playback-wiring.sh
 scripts/check-torbox-instant.sh
 scripts/generate-release-notes.sh
 scripts/generate_release_notes.py

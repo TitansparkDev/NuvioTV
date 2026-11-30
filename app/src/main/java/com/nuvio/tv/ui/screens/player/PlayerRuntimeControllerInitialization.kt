@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.util.Log
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartPhase
 import android.view.accessibility.CaptioningManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -2847,6 +2849,8 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
         pendingSeekTelemetryAwaitingFirstFrame = false
     }
 
+    // Both ExoPlayer first-frame paths (rendered and tunneled) end up here.
+    PlaybackStartTrace.mark(StartPhase.FIRST_FRAME)
     val clickToFirstFrameMs = launchStartedAtElapsedMs
         ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
         ?: -1L

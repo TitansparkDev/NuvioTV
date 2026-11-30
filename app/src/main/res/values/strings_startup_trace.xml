@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="startup_trace_title">Recent playback start times</string>
+    <string name="startup_trace_empty">No playback has started since the app was opened.</string>
+    <string name="startup_trace_close">Close</string>
+    <string name="startup_trace_row">%1$s — %2$s s</string>
+    <string name="startup_trace_phase">%1$s +%2$d ms</string>
+
+    <string name="startup_trace_entry_details">Details</string>
+    <string name="startup_trace_entry_continue_watching">Continue Watching</string>
+    <string name="startup_trace_entry_stream_picker">Stream list</string>
+    <string name="startup_trace_entry_next_episode">Next episode</string>
+    <string name="startup_trace_entry_other">Other</string>
+
+    <string name="startup_trace_phase_play_pressed">Play pressed</string>
+    <string name="startup_trace_phase_search_started">Search started</string>
+    <string name="startup_trace_phase_first_source">First source answered</string>
+    <string name="startup_trace_phase_autoplay_decided">Source chosen</string>
+    <string name="startup_trace_phase_resolve_started">Link request started</string>
+    <string name="startup_trace_phase_resolve_finished">Link ready</string>
+    <string name="startup_trace_phase_player_prepare">Player preparing</string>
+    <string name="startup_trace_phase_afr_finished">Frame rate check done</string>
+    <string name="startup_trace_phase_first_frame">First frame</string>
+    <string name="startup_trace_phase_error">Error</string>
+    <string name="startup_trace_phase_recovered">Recovered</string>
+</resources>

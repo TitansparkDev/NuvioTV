@@ -875,6 +875,7 @@ class PlayerRuntimeController(
         observeDeviceLocalReleaseDecoderOnBackground()
         observePlayerStatsHud()
         observeStreamDelayTrackSelection()
+        observeStartTraceErrors()
     }
 
     // The stream delay hint can be scoped to a language: re-apply it whenever the selected tracks change.

@@ -36,6 +36,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.nuvio.tv.core.build.AppFeaturePolicy
+import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
+import com.nuvio.tv.core.diagnostics.StartEntry
+import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.party.PartyMedia
 import com.nuvio.tv.domain.model.ExperienceMode
 import com.nuvio.tv.data.mediaserver.ServerCatalog
@@ -94,6 +97,11 @@ fun NuvioNavHost(
             }
         }
     }
+}
+
+private fun tracePlaybackStart(entry: StartEntry) {
+    PlaybackStartTrace.begin(entry)
+    PlaybackStartTrace.mark(StartPhase.PLAY_PRESSED)
 }
 
 // Root destinations carry the legacy sidebar inset themselves so the NavHost container
@@ -304,6 +312,7 @@ private fun PlaybackNavHost(
                         Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingClick
                     }
+                    tracePlaybackStart(StartEntry.CONTINUE_WATCHING)
                     navController.navigate(createContinueWatchingRoute(item))
                 },
                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginning@{ item ->
@@ -311,6 +320,7 @@ private fun PlaybackNavHost(
                         Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingStartFromBeginning
                     }
+                    tracePlaybackStart(StartEntry.CONTINUE_WATCHING)
                     navController.navigate(
                         createContinueWatchingRoute(item, startFromBeginning = true)
                     )
@@ -320,6 +330,7 @@ private fun PlaybackNavHost(
                         Toast.makeText(context, R.string.playback_unavailable_message, Toast.LENGTH_SHORT).show()
                         return@onContinueWatchingPlayManually
                     }
+                    tracePlaybackStart(StartEntry.CONTINUE_WATCHING)
                     navController.navigate(
                         createContinueWatchingRoute(item, manualSelection = true)
                     )
@@ -437,6 +448,7 @@ private fun PlaybackNavHost(
                     childNav.navigateNestedDetail(itemId, itemType, addonBaseUrl)
                 },
                 onPlayClick = { videoId, contentType, contentId, title, poster, backdrop, logo, season, episode, episodeName, genres, year, runtime, contentLanguage ->
+                    tracePlaybackStart(StartEntry.DETAILS)
                     navController.navigate(
                         Screen.Stream.createRoute(
                             videoId = videoId,
@@ -459,6 +471,7 @@ private fun PlaybackNavHost(
                     )
                 },
                 onPlayManuallyClick = { videoId, contentType, contentId, title, poster, backdrop, logo, season, episode, episodeName, genres, year, runtime, contentLanguage ->
+                    tracePlaybackStart(StartEntry.DETAILS)
                     navController.navigate(
                         Screen.Stream.createRoute(
                             videoId = videoId,
@@ -482,6 +495,7 @@ private fun PlaybackNavHost(
                     )
                 },
                 onPlayStartFromBeginningClick = { videoId, contentType, contentId, title, poster, backdrop, logo, season, episode, episodeName, genres, year, runtime, contentLanguage ->
+                    tracePlaybackStart(StartEntry.DETAILS)
                     navController.navigate(
                         Screen.Stream.createRoute(
                             videoId = videoId,
@@ -655,6 +669,7 @@ private fun PlaybackNavHost(
                         navController.popBackStack()
                     }
                 },
+                onStreamPicked = { tracePlaybackStart(StartEntry.STREAM_PICKER) },
                 onStreamSelected = { playbackInfo ->
                     val streamUrl = playbackInfo.url
                         ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else null
@@ -1111,6 +1126,7 @@ private fun PlaybackNavHost(
                             returnToHomeOnBack = returnToHomeOnBack,
                             profileId = args?.getString("profileId")?.toIntOrNull()
                         )
+                        tracePlaybackStart(StartEntry.NEXT_EPISODE)
                         navController.navigate(route) {
                             popUpTo(Screen.Player.route) { inclusive = true }
                         }
@@ -1305,6 +1321,7 @@ private fun PlaybackNavHost(
                 },
                 onCloudPlaybackResolved = { info ->
                     val filename = info.filename ?: info.file.name
+                    tracePlaybackStart(StartEntry.OTHER)
                     navController.navigate(
                         Screen.Player.createRoute(
                             streamUrl = info.url,
