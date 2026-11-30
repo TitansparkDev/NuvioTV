@@ -173,6 +173,7 @@ app/src/main/java/com/nuvio/tv/core/auth/DeviceSessionRegistration.kt
 app/src/main/java/com/nuvio/tv/core/auth/SupabaseAuthSession.kt
 app/src/main/java/com/nuvio/tv/core/auth/diagnostics/AuthDiagnostics.kt
 app/src/main/java/com/nuvio/tv/core/build/TrailerPlaybackMode.kt
+app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryCacheStore.kt
 app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryModels.kt
 app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryPlaybackProgressStore.kt
 app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryPlaybackSessionStore.kt
@@ -1561,6 +1562,7 @@ app/src/test/java/com/nuvio/tv/core/auth/AuthRefreshResponsePolicyTest.kt
 app/src/test/java/com/nuvio/tv/core/auth/AuthSessionValidationPolicyTest.kt
 app/src/test/java/com/nuvio/tv/core/auth/DeviceSessionRegistrationTest.kt
 app/src/test/java/com/nuvio/tv/core/auth/SupabaseAuthSessionTest.kt
+app/src/test/java/com/nuvio/tv/core/cloud/CloudLibraryCacheStoreTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/DebridFileSelectionTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/DebridFileSelectorParityTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/DebridFileSelectorReleaseTest.kt
