@@ -74,6 +74,7 @@ class PlaybackPrefetchCoordinator @Inject constructor(
     private var dwellMs: Long = 1_000L
     private var nowMs: () -> Long = System::currentTimeMillis
     private var pending: Job? = null
+    private var pendingTarget: PrefetchTarget? = null
     private val searchBudget = HourlyBudget(MAX_SEARCHES_PER_HOUR)
     private val warmupBudget = HourlyBudget(MAX_WARMUPS_PER_HOUR)
 
@@ -105,8 +106,9 @@ class PlaybackPrefetchCoordinator @Inject constructor(
         }
     }
 
+    /** Cancels the pending work if it is still for [target]; a newer target belongs to its caller. */
     fun cancelPending(target: PrefetchTarget) {
-        if (pending?.isActive == true) pending?.cancel()
+        if (target == pendingTarget) pending?.cancel()
     }
 
     fun onProfileChanged() {
@@ -117,6 +119,7 @@ class PlaybackPrefetchCoordinator @Inject constructor(
     /** Runs [work] once [target] has stayed current for the dwell, unless its kind is turned off. */
     private fun replacePending(target: PrefetchTarget, work: suspend (PlayerSettings) -> Unit) {
         pending?.cancel()
+        pendingTarget = target
         pending = scope.launch {
             if (target.profileId != profileManager.activeProfileId.value) return@launch
             val job = coroutineContext.job

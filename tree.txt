@@ -1917,6 +1917,7 @@ app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingAiringRulesTest.k
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingCachePolicyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingClickActionTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingExcludedSeasonsTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingFocusPrefetchTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingMarkWatchedTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingNextUpOverlayTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/home/ContinueWatchingNextUpReconciliationTest.kt

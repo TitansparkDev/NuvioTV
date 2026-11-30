@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -142,6 +144,7 @@ fun ContinueWatchingSection(
     title: String? = null,
     focusedItemIndex: Int = -1,
     onItemFocused: (itemIndex: Int) -> Unit = {},
+    onContinueWatchingFocused: (ContinueWatchingItem?) -> Unit = {},
     blurUnwatchedEpisodes: Boolean = false,
     useEpisodeThumbnails: Boolean = true,
     downFocusRequester: FocusRequester? = null,
@@ -259,6 +262,7 @@ fun ContinueWatchingSection(
                 val stableOnClick = remember(progress) { { onItemClick(progress) } }
                 val stableOnLongPress = remember(progress) { { optionsItem = progress } }
                 var isCardFocused by remember { mutableStateOf(false) }
+                ReportContinueWatchingFocus(progress, isCardFocused, onContinueWatchingFocused)
 
                     ContinueWatchingCard(
                     item = progress,
@@ -343,6 +347,26 @@ fun ContinueWatchingSection(
             }
             pendingFocusIndex = null
         }
+    }
+}
+
+/**
+ * Reports a card through [onContinueWatchingFocused] while it holds focus, and null once it loses
+ * focus or leaves the composition. Compose disposes the old card's effect before it starts the new
+ * one's, so a move between two cards never ends on null.
+ */
+@Composable
+internal fun ReportContinueWatchingFocus(
+    item: ContinueWatchingItem,
+    isFocused: Boolean,
+    onContinueWatchingFocused: (ContinueWatchingItem?) -> Unit
+) {
+    val latestItem by rememberUpdatedState(item)
+    val latestCallback by rememberUpdatedState(onContinueWatchingFocused)
+    // Keyed on the card's identity, so refreshed artwork or progress does not restart the dwell.
+    DisposableEffect(continueWatchingItemKey(item), isFocused) {
+        if (isFocused) latestCallback(latestItem)
+        onDispose { if (isFocused) latestCallback(null) }
     }
 }
 

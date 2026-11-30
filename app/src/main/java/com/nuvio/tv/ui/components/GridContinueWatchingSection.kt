@@ -61,6 +61,7 @@ fun GridContinueWatchingSection(
         initialFirstVisibleItemIndex = (lastFocusedIndex.intValue - 1).coerceAtLeast(0)
     ),
     onItemFocused: (Int) -> Unit = {},
+    onContinueWatchingFocused: (ContinueWatchingItem?) -> Unit = {},
     rowFocusRequester: FocusRequester = remember { FocusRequester() },
     blurUnwatchedEpisodes: Boolean = false,
     useEpisodeThumbnails: Boolean = true,
@@ -145,6 +146,7 @@ fun GridContinueWatchingSection(
                 val stableOnClick = remember(progress) { { onItemClick(progress) } }
                 val stableOnLongPress = remember(progress) { { optionsItem = progress } }
                 var isCardFocused by remember { mutableStateOf(false) }
+                ReportContinueWatchingFocus(progress, isCardFocused, onContinueWatchingFocused)
 
                 ContinueWatchingCard(
                     item = progress,

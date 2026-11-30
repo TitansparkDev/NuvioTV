@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.LocaleCache
 import com.nuvio.tv.core.player.StreamAutoPlayPolicy
 import com.nuvio.tv.core.recommendations.TvRecommendationManager
+import com.nuvio.tv.core.streams.PlaybackPrefetchCoordinator
 import com.nuvio.tv.core.tracking.RewatchRunPosition
 import com.nuvio.tv.core.tmdb.MetaPreviewEnricher
 import com.nuvio.tv.core.tmdb.TmdbMetadataService
@@ -18,6 +19,7 @@ import com.nuvio.tv.data.local.CollectionsDataStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
 import com.nuvio.tv.data.local.StartupAuthNotice
+import com.nuvio.tv.data.local.StreamLinkCacheDataStore
 import com.nuvio.tv.data.local.MDBListSettingsDataStore
 import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.data.local.TraktSettingsDataStore
@@ -95,6 +97,8 @@ class HomeViewModel @Inject constructor(
     internal val serverCatalog: ServerCatalog,
     internal val trailerPlayerPool: com.nuvio.tv.core.player.TrailerPlayerPool,
     internal val backgroundTrailerController: com.nuvio.tv.core.player.BackgroundTrailerController,
+    private val playbackPrefetchCoordinator: PlaybackPrefetchCoordinator,
+    private val streamLinkCacheDataStore: StreamLinkCacheDataStore,
     internal val metaPreviewEnricher: MetaPreviewEnricher = MetaPreviewEnricher(
         tmdbService,
         tmdbMetadataService,
@@ -719,6 +723,21 @@ class HomeViewModel @Inject constructor(
 
     fun onItemFocus(item: MetaPreview) = onItemFocusPipeline(item)
 
+    private val continueWatchingFocusPrefetcher by lazy {
+        ContinueWatchingFocusPrefetcher(
+            scope = viewModelScope,
+            coordinator = playbackPrefetchCoordinator,
+            linkCache = streamLinkCacheDataStore,
+            playerSettings = playerSettingsDataStore,
+            targetFor = { continueWatchingPrefetchTarget(profileManager.activeProfileId.value, it) },
+            opensDetails = { _uiState.value.continueWatchingClickAction.opensDetails(it) }
+        )
+    }
+
+    /** A Continue Watching card took focus; null when it lost focus or left the screen. */
+    fun onContinueWatchingFocused(item: ContinueWatchingItem?) =
+        continueWatchingFocusPrefetcher.onFocused(item)
+
     fun preloadAdjacentItem(item: MetaPreview) = preloadAdjacentItemPipeline(item)
 
     private fun loadHomeCatalogOrderPreference() = loadHomeCatalogOrderPreferencePipeline()
@@ -1238,6 +1257,7 @@ class HomeViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        onContinueWatchingFocused(null)
         startupAuthNoticeJob?.cancel()
         posterStatusReconcileJob?.cancel()
         movieWatchedBatchJob?.cancel()
