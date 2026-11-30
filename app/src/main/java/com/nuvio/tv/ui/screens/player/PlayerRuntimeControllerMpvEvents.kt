@@ -38,7 +38,8 @@ private val MPV_INFO_CAUSE_REGEX = Regex(
 private val MPV_OUTPUT_CAUSE_REGEX = Regex(
     "video chain|audio chain|swapchain|cannot convert|could not initialize|failed to initialize|failed \\(re\\)creating|hw format|no video|no sound|no audio|" +
         "connection refused|timed out|timeout|handshake|invalid data|unknown format|recognize file format|protocol not found|i/o error|input/output error|" +
-        "decoding frame|certificate|moov atom|ebml|avformat_open_input|initcheck|name resolution|unreachable|permission denied|video conversion",
+        "decoding frame|certificate|moov atom|ebml|avformat_open_input|initcheck|name resolution|unreachable|permission denied|video conversion|" +
+        "connection reset|ends prematurely|broken pipe",
     RegexOption.IGNORE_CASE
 )
 
@@ -276,46 +277,61 @@ internal fun PlayerRuntimeController.handleMpvPlaybackError(
         lastPlaybackDiagnosticsForReport =
             lastPlaybackDiagnosticsForReport.copy(result = "Error: $detailedError")
 
-        // A link that has likely expired is fetched again before anything else is tried on it.
-        if (tryRefreshExpiredLinkAfterError(detailedError)) return
-        if (tryFallbackToNextSourceAfterError(detailedError)) return
-
-        val startupFailed = !hasRenderedFirstFrame
-        if (startupFailed &&
-            maybeAutoSwitchInternalPlayerOnStartupError(
-                detailedError = detailedError,
-                allowEngineFailover = allowEngineFailover
-            )
-        ) {
-            return
-        }
-
-        val savedPosition = if (startupFailed) {
-            0L
-        } else {
-            mpvView?.currentPositionMs()?.coerceAtLeast(0L) ?: 0L
-        }
-        val retryCanHelp = httpCode == null || !isPermanentHttpStatus(httpCode)
-        if (retryCanHelp && attemptMpvAutoRetry(detailedError = detailedError, savedPosition = savedPosition)) return
-        if (tryNextStream(detailedError)) return
-
-        finishLoadingDiagnostics("mpv_error")
-        cancelNextEpisodeAutoPlayOnFatalError()
-        _uiState.update {
-            it.copy(
-                error = detailedError,
-                showSwitchToMpvErrorAction = false,
-                showLoadingOverlay = false,
-                showPauseOverlay = false,
-                isBuffering = false,
-                loadingIssueReportVisible = false,
-                loadingIssueElapsedMs = 0L,
-                playbackEnded = false,
-                postPlayMode = null
-            )
-        }
+        val failure = SourceRecoveryPolicy.mpvFailure(source, httpCode, mpvLastErrorLogLine, mpvLastFileError)
+        // A reused, warmed or debrid link that failed is replaced silently before anything else.
+        recoverMpvSourceOr(failure) { handleUnrecoveredMpvError(detailedError, httpCode, allowEngineFailover) }
     } finally {
         mpvErrorHandlingInProgress.set(false)
+    }
+}
+
+private fun PlayerRuntimeController.recoverMpvSourceOr(failure: SourceFailure, handleError: () -> Unit) {
+    // When no fresh link can be had the policy is asked once more: a search may still be due.
+    if (!trySourceRecovery(failure) { recoverMpvSourceOr(failure, handleError) }) handleError()
+}
+
+private fun PlayerRuntimeController.handleUnrecoveredMpvError(
+    detailedError: String,
+    httpCode: Int?,
+    allowEngineFailover: Boolean
+) {
+    // A link that has likely expired is fetched again before anything else is tried on it.
+    if (tryRefreshExpiredLinkAfterError(detailedError)) return
+    if (tryFallbackToNextSourceAfterError(detailedError)) return
+
+    val startupFailed = !hasRenderedFirstFrame
+    if (startupFailed &&
+        maybeAutoSwitchInternalPlayerOnStartupError(
+            detailedError = detailedError,
+            allowEngineFailover = allowEngineFailover
+        )
+    ) {
+        return
+    }
+
+    val savedPosition = if (startupFailed) {
+        0L
+    } else {
+        mpvView?.currentPositionMs()?.coerceAtLeast(0L) ?: 0L
+    }
+    val retryCanHelp = httpCode == null || !isPermanentHttpStatus(httpCode)
+    if (retryCanHelp && attemptMpvAutoRetry(detailedError = detailedError, savedPosition = savedPosition)) return
+    if (tryNextStream(detailedError)) return
+
+    finishLoadingDiagnostics("mpv_error")
+    cancelNextEpisodeAutoPlayOnFatalError()
+    _uiState.update {
+        it.copy(
+            error = detailedError,
+            showSwitchToMpvErrorAction = false,
+            showLoadingOverlay = false,
+            showPauseOverlay = false,
+            isBuffering = false,
+            loadingIssueReportVisible = false,
+            loadingIssueElapsedMs = 0L,
+            playbackEnded = false,
+            postPlayMode = null
+        )
     }
 }
 

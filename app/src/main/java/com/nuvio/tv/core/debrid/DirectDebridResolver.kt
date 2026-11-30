@@ -235,6 +235,22 @@ class DirectDebridResolver @Inject constructor(
         resolvedCache.values.any { cached -> cached.isPreparedTorboxDelivery(url) }
 
     /**
+     * The file behind [url] when it is a delivery link this resolver handed out, so that a new link
+     * for it can be asked for with [renew]. Synchronous, for the player.
+     */
+    fun identityOfDeliveryUrl(url: String): DirectDebridIdentity? {
+        val cached = resolvedCache.values.firstOrNull { it.result.url == url } ?: return null
+        val original = cached.original
+        return directDebridIdentityOf(
+            stream = original.stream,
+            providerId = original.providerId,
+            season = original.season,
+            episode = original.episode,
+            filename = cached.result.filename
+        )
+    }
+
+    /**
      * What must be saved to resolve [stream]'s file again later, or null when it names no torrent or
      * no provider. [filename] is the resolved file's name, when known.
      */

@@ -117,6 +117,13 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     }
     private val parallelStartupPrefetchUnlocked = AtomicBoolean(true)
 
+    private val singleConnectionUrls = mutableSetOf<String>()
+
+    /** [url] failed and is being recovered: it is read over one connection from now on. */
+    fun useSingleConnectionFor(url: String) {
+        singleConnectionUrls.add(url)
+    }
+
     fun unlockStartupPrefetch() {
         parallelStartupPrefetchUnlocked.set(true)
     }
@@ -300,7 +307,8 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 ),
                 shouldAllowBackgroundPrefetch = { parallelStartupPrefetchUnlocked.get() },
                 onResolvedUri = { resolved -> currentVodCacheResolvedUrl = resolved?.toString() },
-                requestHeaders = sanitizedHeaders
+                requestHeaders = sanitizedHeaders,
+                singleConnection = url in singleConnectionUrls
             )
         } else if (directLoopback) {
             PlayerPlaybackNetworking.createHttpDataSourceFactory(sanitizedHeaders, useLongReadTimeout = true)

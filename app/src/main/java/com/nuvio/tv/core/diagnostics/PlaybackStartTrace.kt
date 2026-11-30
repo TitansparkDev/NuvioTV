@@ -62,6 +62,12 @@ object PlaybackStartTrace {
         active = Attempt(entry, clock())
     }
 
+    /** [begin], unless an attempt is already being timed. */
+    @Synchronized
+    fun beginIfIdle(entry: StartEntry) {
+        if (active == null) begin(entry)
+    }
+
     /**
      * Records [phase] once per attempt; FIRST_FRAME and ERROR finish it. [detail] may hold only
      * source names and short reason words. Anything that looks like a link or a secret is dropped.

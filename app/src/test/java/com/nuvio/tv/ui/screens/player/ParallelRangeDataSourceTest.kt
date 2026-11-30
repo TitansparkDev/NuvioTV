@@ -3,7 +3,9 @@ package com.nuvio.tv.ui.screens.player
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.nuvio.tv.core.streams.PlaybackWarmupStore
 import io.mockk.every
@@ -20,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -27,6 +30,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 class ParallelRangeDataSourceTest {
@@ -38,6 +42,10 @@ class ParallelRangeDataSourceTest {
     private val warmedHead = ByteArray(256 * 1024) { (file[it].toInt() xor 0xFF).toByte() }
     private val playbackHeaders = mapOf("Authorization" to "one")
 
+    /** Answers a request instead of serving the file, when it returns a response. */
+    @Volatile private var override: (RecordedRequest) -> MockResponse? = { null }
+    private val retryAfterWaits = mutableListOf<Long>()
+
     @Before
     fun setUp() {
         mockkStatic(Uri::class, SystemClock::class)
@@ -45,7 +53,10 @@ class ParallelRangeDataSourceTest {
         every { SystemClock.uptimeMillis() } answers { System.nanoTime() / 1_000_000L }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val parts = request.getHeader("Range")!!.removePrefix("bytes=").split("-")
+                override(request)?.let { return it }
+                val range = request.getHeader("Range")
+                    ?: return MockResponse().setBody(Buffer().write(file))
+                val parts = range.removePrefix("bytes=").split("-")
                 val from = parts[0].toInt()
                 val to = minOf(parts.getOrNull(1)?.toIntOrNull() ?: (file.size - 1), file.size - 1)
                 return MockResponse().setResponseCode(206)
@@ -84,6 +95,89 @@ class ParallelRangeDataSourceTest {
         assertArrayEquals(file, readAll(uri, playbackHeaders))
     }
 
+    @Test
+    fun `singleConnection reads the whole resource over one connection`() {
+        val read = readAll(fileUri(), playbackHeaders, singleConnection = true)
+
+        assertArrayEquals(file, read)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a 429 with a short Retry-After is retried once after that wait`() {
+        listOf(true, false).forEach { singleConnection ->
+            retryAfterWaits.clear()
+            val limited = AtomicBoolean(true)
+            override = { if (limited.getAndSet(false)) rateLimited("1") else null }
+            val before = server.requestCount
+
+            assertArrayEquals(file, readAll(fileUri(), playbackHeaders, singleConnection = singleConnection))
+
+            assertEquals(listOf(1_000L), retryAfterWaits.toList())
+            if (singleConnection) assertEquals(2, server.requestCount - before)
+            ParallelRangeDataSource.releaseRetainedSession()
+        }
+    }
+
+    @Test
+    fun `a host that stays rate-limited is not retried a second time`() {
+        override = { rateLimited("1") }
+
+        val error = assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+            readAll(fileUri(), playbackHeaders, singleConnection = true)
+        }
+
+        assertEquals(429, error.responseCode)
+        assertEquals(listOf(1_000L), retryAfterWaits.toList())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a long Retry-After is not waited for`() {
+        override = { rateLimited("30") }
+
+        assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) {
+            readAll(fileUri(), playbackHeaders, singleConnection = true)
+        }
+
+        assertEquals(emptyList<Long>(), retryAfterWaits.toList())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a range rejected partway through is a failure source recovery can replace`() {
+        listOf(403, 410).forEach { status ->
+            override = { request ->
+                val from = request.getHeader("Range")!!.removePrefix("bytes=").substringBefore('-').toInt()
+                if (from >= 512 * 1024) MockResponse().setResponseCode(status) else null
+            }
+
+            val error = assertThrows(RangeLinkRejectedException::class.java) {
+                readAll(fileUri(), playbackHeaders)
+            }
+
+            assertEquals(status, error.status)
+            val failure = SourceRecoveryPolicy.failureOf(
+                PlaybackException("read failed", error, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+            )
+            assertEquals(status, failure.httpStatus)
+            ParallelRangeDataSource.releaseRetainedSession()
+        }
+    }
+
+    @Test
+    fun `evicting a URL drops its warmed head`() {
+        val uri = fileUri()
+        putWarmedHead(uri, playbackHeaders)
+
+        PrefetchWindowStore.evict(setOf(uri.toString()))
+
+        assertArrayEquals(file, readAll(uri, playbackHeaders))
+    }
+
+    private fun rateLimited(retryAfter: String) =
+        MockResponse().setResponseCode(429).setHeader("Retry-After", retryAfter)
+
     private fun fileUri(): Uri {
         val url = server.url("/file").toString()
         return mockk(relaxed = true) {
@@ -112,13 +206,16 @@ class ParallelRangeDataSourceTest {
     private fun readAll(
         uri: Uri,
         requestHeaders: Map<String, String>,
-        dataSpecHeaders: Map<String, String> = emptyMap()
+        dataSpecHeaders: Map<String, String> = emptyMap(),
+        singleConnection: Boolean = false
     ): ByteArray {
         val source = ParallelRangeDataSource(
             OkHttpDataSource.Factory(OkHttpClient()).apply { setDefaultRequestProperties(requestHeaders) },
             parallelConnections = 2,
             chunkSize = 512L * 1024L,
-            requestHeaders = requestHeaders
+            requestHeaders = requestHeaders,
+            singleConnection = singleConnection,
+            retryAfterSleep = { retryAfterWaits.add(it) }
         )
         val spec = DataSpec.Builder().setUri(uri).setHttpRequestHeaders(dataSpecHeaders).build()
         try {

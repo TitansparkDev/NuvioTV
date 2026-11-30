@@ -276,6 +276,9 @@ class PlayerRuntimeController(
         navigationArgs.fromLinkCache && it.isNotBlank() && !it.startsWith("torrent://")
     }
 
+    /** The link now playing, as silent recovery sees it. */
+    internal var recoverySource: RecoverySource? = null
+
     /** Last URL refetched after a playback error, so a link is refreshed at most once. */
     internal var linkRefreshAttemptedUrl: String? = null
 
@@ -428,6 +431,9 @@ class PlayerRuntimeController(
             isPlaying = isPlaying,
             nowElapsedMs = android.os.SystemClock.elapsedRealtime()
         )
+        if (hasRenderedFirstFrame && currentPosition > 0L) {
+            recoverySource?.lastShownPositionMs = currentPosition
+        }
         updatePlaybackTimeline(
             currentPosition = currentPosition,
             duration = duration,
