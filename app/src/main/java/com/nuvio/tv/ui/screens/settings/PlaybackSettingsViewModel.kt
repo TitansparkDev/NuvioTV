@@ -294,6 +294,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setExoChaptersEnabled(enabled)
     }
 
+    suspend fun setSeekPreviewEnabled(enabled: Boolean) {
+        playerSettingsDataStore.setSeekPreviewEnabled(enabled)
+    }
+
     suspend fun setChapterTitleEnabled(enabled: Boolean) {
         playerSettingsDataStore.setChapterTitleEnabled(enabled)
     }

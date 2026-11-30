@@ -187,6 +187,14 @@ internal fun PlaybackPlayerInterfaceSection(
         onToggle = { onUpdate { setParentalGuideEnabled(!settings.parentalGuideEnabled) } },
         enabled = internalPlayer
     )
+    // Seek previews work on both engines.
+    SettingsToggleRow(
+        title = stringResource(R.string.playback_seek_preview_title),
+        subtitle = stringResource(R.string.playback_seek_preview_sub),
+        checked = settings.seekPreviewEnabled,
+        onToggle = { onUpdate { setSeekPreviewEnabled(!settings.seekPreviewEnabled) } },
+        enabled = internalPlayer
+    )
     // Chapters work on both engines.
     SettingsToggleRow(
         title = stringResource(R.string.playback_exo_chapters_title),

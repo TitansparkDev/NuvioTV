@@ -15,6 +15,9 @@ import kotlinx.coroutines.delay
 import com.nuvio.tv.ui.util.rememberLongPressKeyTracker
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.theme.accentBrush
+import com.nuvio.tv.ui.screens.player.seekpreview.SeekPreviewBubble
+import com.nuvio.tv.ui.screens.player.seekpreview.SeekPreviewController
+import com.nuvio.tv.ui.screens.player.seekpreview.rememberSeekPreview
 
 import android.util.Log
 import android.view.KeyEvent
@@ -220,6 +223,7 @@ fun PlayerScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val playerBadges = rememberPlayerBadges(viewModel, uiState)
+    val seekPreview = rememberSeekPreview(viewModel, uiState)
     val partyState by viewModel.party.state.collectAsState()
     val partyPlayback by viewModel.party.playback.collectAsState()
     val partyAvailable by viewModel.party.available.collectAsState()
@@ -1658,6 +1662,7 @@ fun PlayerScreen(
                 uiState = uiState,
                 playerBadges = playerBadges,
                 viewModel = viewModel,
+                seekPreview = seekPreview,
                 subtitleReportingActive = playerControlsVisible,
                 onSubtitleClearanceChanged = {
                     if (latestPlayerControlsVisible) subtitleControlsClearancePx = it
@@ -1873,6 +1878,7 @@ fun PlayerScreen(
         ) {
             SeekOverlayHost(
                 viewModel = viewModel,
+                seekPreview = seekPreview,
                 chapters = uiState.chapters,
                 showChapterTitle = uiState.showChapterTitle
             )
@@ -2843,6 +2849,7 @@ private fun PlayerControlsOverlay(
     uiState: PlayerUiState,
     playerBadges: List<StreamBadge>,
     viewModel: PlayerViewModel,
+    seekPreview: SeekPreviewController,
     playPauseFocusRequester: FocusRequester,
     progressBarFocusRequester: FocusRequester,
     streamInfoFocusRequester: FocusRequester,
@@ -3045,6 +3052,7 @@ private fun PlayerControlsOverlay(
                     ) {
                         PlayerControlsProgressBarHost(
                             viewModel = viewModel,
+                            seekPreview = seekPreview,
                             chapters = uiState.chapters,
                             showChapterTitle = uiState.showChapterTitle,
                             focusRequester = progressBarFocusRequester,
@@ -3316,6 +3324,7 @@ private fun PlayerControlsOverlay(
 @Composable
 private fun PlayerControlsProgressBarHost(
     viewModel: PlayerViewModel,
+    seekPreview: SeekPreviewController,
     chapters: List<PlayerChapter>,
     showChapterTitle: Boolean,
     focusRequester: FocusRequester,
@@ -3327,6 +3336,7 @@ private fun PlayerControlsProgressBarHost(
 ) {
     val playbackTimeline by viewModel.playbackTimeline.collectAsState()
 
+    SeekPreviewBubble(seekPreview, playbackTimeline.currentPosition, playbackTimeline.duration)
     if (showChapterTitle) {
         ChapterTitle(chapters = chapters, positionMs = playbackTimeline.currentPosition)
     }
@@ -3714,7 +3724,8 @@ private fun SeekOverlay(
     duration: Long,
     bufferedPosition: Long = 0L,
     chapters: List<PlayerChapter> = emptyList(),
-    showChapterTitle: Boolean = true
+    showChapterTitle: Boolean = true,
+    seekPreview: SeekPreviewController
 ) {
     Column(
         modifier = Modifier
@@ -3722,6 +3733,7 @@ private fun SeekOverlay(
             .padding(horizontal = NuvioTheme.spacing.xxl, vertical = NuvioTheme.spacing.xl)
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            SeekPreviewBubble(seekPreview, currentPosition, duration)
             if (showChapterTitle) {
                 ChapterTitle(chapters = chapters, positionMs = currentPosition)
             }
@@ -3754,6 +3766,7 @@ private fun SeekOverlay(
 @Composable
 private fun SeekOverlayHost(
     viewModel: PlayerViewModel,
+    seekPreview: SeekPreviewController,
     chapters: List<PlayerChapter>,
     showChapterTitle: Boolean
 ) {
@@ -3764,7 +3777,8 @@ private fun SeekOverlayHost(
         duration = playbackTimeline.duration,
         bufferedPosition = playbackTimeline.bufferedPosition,
         chapters = chapters,
-        showChapterTitle = showChapterTitle
+        showChapterTitle = showChapterTitle,
+        seekPreview = seekPreview
     )
 }
 
