@@ -4,6 +4,7 @@ import com.nuvio.tv.data.remote.dto.TorboxCreateTorrentDataDto
 import com.nuvio.tv.data.remote.dto.TorboxCloudItemDto
 import com.nuvio.tv.data.remote.dto.TorboxCachedItemDto
 import com.nuvio.tv.data.remote.dto.TorboxCheckCachedRequestDto
+import com.nuvio.tv.data.remote.dto.TorboxControlTorrentRequestDto
 import com.nuvio.tv.data.remote.dto.TorboxDeviceAuthorizationDto
 import com.nuvio.tv.data.remote.dto.TorboxDeviceTokenDto
 import com.nuvio.tv.data.remote.dto.TorboxDeviceTokenRequestDto
@@ -40,6 +41,7 @@ interface TorboxApi {
     suspend fun checkCached(
         @Header("Authorization") authorization: String,
         @Query("format") format: String = "object",
+        @Query("list_files") listFiles: Boolean = true,
         @Body body: TorboxCheckCachedRequestDto
     ): Response<TorboxEnvelopeDto<Map<String, TorboxCachedItemDto>>>
 
@@ -58,6 +60,19 @@ interface TorboxApi {
         @Query("id") id: Int,
         @Query("bypass_cache") bypassCache: Boolean = true
     ): Response<TorboxEnvelopeDto<TorboxTorrentDataDto>>
+
+    /** The whole torrent library with file ids, for [com.nuvio.tv.core.debrid.TorboxTorrentIndex]. */
+    @GET("v1/api/torrents/mylist")
+    suspend fun listTorrents(
+        @Header("Authorization") authorization: String,
+        @Query("bypass_cache") bypassCache: Boolean = false
+    ): Response<TorboxEnvelopeDto<List<TorboxTorrentDataDto>>>
+
+    @POST("v1/api/torrents/controltorrent")
+    suspend fun controlTorrent(
+        @Header("Authorization") authorization: String,
+        @Body body: TorboxControlTorrentRequestDto
+    ): Response<TorboxEnvelopeDto<Any>>
 
     @GET("v1/api/torrents/mylist")
     suspend fun listCloudTorrents(

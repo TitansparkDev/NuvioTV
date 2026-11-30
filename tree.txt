@@ -188,6 +188,7 @@ app/src/main/java/com/nuvio/tv/core/debrid/DebridStreamFormatter.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridStreamFormatterDefaults.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridStreamPresentation.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridStreamTemplateEngine.kt
+app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridIdentity.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridResolver.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridStreamFilter.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridStreamPreparer.kt
@@ -200,6 +201,7 @@ app/src/main/java/com/nuvio/tv/core/debrid/RealDebridFileSelector.kt
 app/src/main/java/com/nuvio/tv/core/debrid/StreamTextSizeParser.kt
 app/src/main/java/com/nuvio/tv/core/debrid/TorboxDirectDebridResolver.kt
 app/src/main/java/com/nuvio/tv/core/debrid/TorboxFileSelector.kt
+app/src/main/java/com/nuvio/tv/core/debrid/TorboxTorrentIndex.kt
 app/src/main/java/com/nuvio/tv/core/deeplink/DeepLinkHandler.kt
 app/src/main/java/com/nuvio/tv/core/deeplink/DeepLinkParser.kt
 app/src/main/java/com/nuvio/tv/core/di/LibrarySyncModule.kt
@@ -1577,6 +1579,7 @@ app/src/test/java/com/nuvio/tv/core/debrid/StreamTextSizeParserTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxDirectDebridResolverTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxFileSelectorTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxInstantPreservationTest.kt
+app/src/test/java/com/nuvio/tv/core/debrid/TorboxTorrentIndexTest.kt
 app/src/test/java/com/nuvio/tv/core/deeplink/DeepLinkParserTest.kt
 app/src/test/java/com/nuvio/tv/core/image/StaleRevalidationTest.kt
 app/src/test/java/com/nuvio/tv/core/network/BackendRateLimitTest.kt

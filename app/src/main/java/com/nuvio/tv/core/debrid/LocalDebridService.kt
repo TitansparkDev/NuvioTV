@@ -3,10 +3,12 @@ package com.nuvio.tv.core.debrid
 import com.nuvio.tv.data.remote.api.PremiumizeApi
 import com.nuvio.tv.data.remote.api.TorboxApi
 import com.nuvio.tv.data.remote.dto.TorboxCheckCachedRequestDto
+import com.nuvio.tv.data.remote.dto.TorboxTorrentFileDto
 import android.os.SystemClock
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -15,20 +17,55 @@ import javax.inject.Singleton
 
 data class LocalDebridCachedItem(
     val name: String?,
-    val size: Long?
+    val size: Long?,
+    /** TorBox's file list, carried only as far as [TorboxTorrentIndex]. */
+    val files: List<TorboxTorrentFileDto> = emptyList()
 )
+
+/**
+ * A cache answer in which [unknownHashes] could not be checked: they are absent from the map without
+ * being known to be uncached. It compares equal to the plain map of its cached items.
+ */
+private class PartialCacheAnswer(
+    private val cached: Map<String, LocalDebridCachedItem>,
+    val unknownHashes: Set<String>
+) : Map<String, LocalDebridCachedItem> by cached {
+    override fun equals(other: Any?): Boolean = cached == other
+    override fun hashCode(): Int = cached.hashCode()
+    override fun toString(): String = cached.toString()
+}
+
+internal val Map<String, LocalDebridCachedItem>.unknownHashes: Set<String>
+    get() = (this as? PartialCacheAnswer)?.unknownHashes.orEmpty()
+
+private fun Map<String, LocalDebridCachedItem>.withUnknownHashes(
+    unknownHashes: Set<String>
+): Map<String, LocalDebridCachedItem> =
+    if (unknownHashes.isEmpty()) this else PartialCacheAnswer(this, unknownHashes)
+
+private const val TORBOX_BATCH_SIZE = 100
+private const val TORBOX_CONCURRENT_BATCHES = 2
+private const val TORBOX_ALIAS_CONCURRENCY = 4
 
 @Singleton
 class LocalDebridService @Inject constructor(
     private val torboxApi: TorboxApi,
-    private val premiumizeApi: PremiumizeApi
+    private val premiumizeApi: PremiumizeApi,
+    private val torboxIndex: TorboxTorrentIndex
 ) {
     internal var nowMs: () -> Long = SystemClock::elapsedRealtime
 
     private data class CacheEntry(val item: LocalDebridCachedItem?, val expiresAt: Long)
-    private val cacheMutex = Mutex()
-    private val torboxMutex = Mutex()
+    /** A definite answer for one hash; [item] is null when TorBox does not have it cached. */
+    private data class Answer(val item: LocalDebridCachedItem?)
+
+    // Guards [answers] and [pending]. Never held across a suspension, so cancellation cannot skip a release.
+    private val cacheLock = Any()
     private val answers = LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
+    /** Hashes being fetched. A null completion means no answer: the waiter asks for the hash itself. */
+    private val pending = mutableMapOf<String, CompletableDeferred<Answer?>>()
+    private val batchPermits = Semaphore(TORBOX_CONCURRENT_BATCHES)
+    private val aliasPermits = Semaphore(TORBOX_ALIAS_CONCURRENCY)
 
     suspend fun checkCached(
         account: DebridServiceCredential,
@@ -42,57 +79,101 @@ class LocalDebridService @Inject constructor(
 
     suspend fun isCached(account: DebridServiceCredential, hash: String): Boolean? {
         val normalizedHash = hash.trim().lowercase().takeIf { it.isNotBlank() } ?: return null
-        return checkCached(account, listOf(normalizedHash))?.containsKey(normalizedHash)
+        val answer = checkCached(account, listOf(normalizedHash)) ?: return null
+        return if (normalizedHash in answer.unknownHashes) null else answer.containsKey(normalizedHash)
     }
 
     private suspend fun checkTorboxCached(
         apiKey: String,
         hashes: List<String>
     ): Map<String, LocalDebridCachedItem>? {
-        val normalized = hashes.normalizedHashes()
-        if (normalized.isEmpty()) return emptyMap()
+        var remaining = hashes.normalizedHashes()
         val fingerprint = apiKey.trim()
         val result = LinkedHashMap<String, LocalDebridCachedItem>()
-        val unknown = mutableListOf<String>()
-        cacheMutex.withLock {
-            normalized.forEach { hash ->
-                val key = "$fingerprint:$hash"
-                val entry = answers[key]
-                if (entry != null && entry.expiresAt > nowMs()) {
-                    entry.item?.let { result[hash] = it }
-                } else {
+        val unknown = mutableSetOf<String>()
+        while (remaining.isNotEmpty()) {
+            val owned = LinkedHashMap<String, CompletableDeferred<Answer?>>()
+            val joined = LinkedHashMap<String, CompletableDeferred<Answer?>>()
+            synchronized(cacheLock) {
+                remaining.forEach { hash ->
+                    val key = "$fingerprint:$hash"
+                    val entry = answers[key]
+                    if (entry != null && entry.expiresAt > nowMs()) {
+                        entry.item?.let { result[hash] = it }
+                        return@forEach
+                    }
                     answers.remove(key)
-                    unknown += hash
+                    val other = pending[key]
+                    if (other != null) {
+                        joined[hash] = other
+                    } else {
+                        owned[hash] = CompletableDeferred<Answer?>().also { pending[key] = it }
+                    }
                 }
             }
-        }
-        for (batch in unknown.chunked(100)) {
-            val fresh = torboxMutex.withLock {
-                val needs = cacheMutex.withLock {
-                    batch.filter { hash ->
-                        val key = "$fingerprint:$hash"
-                        val entry = answers[key]
-                        if (entry != null && entry.expiresAt > nowMs()) {
-                            entry.item?.let { result[hash] = it }
-                            false
-                        } else { answers.remove(key); true }
+            val fetched = try {
+                coroutineScope {
+                    owned.keys.chunked(TORBOX_BATCH_SIZE)
+                        .map { batch -> async { fetchBatch(apiKey, fingerprint, batch, owned) } }
+                        .awaitAll()
+                }
+            } finally {
+                // Failed, unchecked and cancelled hashes are never cached; release anyone waiting on them.
+                synchronized(cacheLock) {
+                    owned.forEach { (hash, deferred) ->
+                        pending.remove("$fingerprint:$hash", deferred)
+                        deferred.complete(null)
                     }
                 }
-                if (needs.isEmpty()) emptyMap() else fetchTorbox(apiKey, needs)?.also { found ->
-                    cacheMutex.withLock {
-                        val now = nowMs()
-                        needs.forEach { hash ->
-                            val item = found[hash]
-                            answers["$fingerprint:$hash"] = CacheEntry(item, now + if (item == null) 30_000 else 120_000)
-                        }
-                        while (answers.size > 2048) answers.remove(answers.entries.first().key)
-                    }
-                }
-            } ?: return null
-            result.putAll(fresh)
+            }
+            fetched.forEach { answer ->
+                if (answer == null) return null
+                result.putAll(answer)
+                unknown += answer.unknownHashes
+            }
+            val unanswered = mutableListOf<String>()
+            joined.forEach { (hash, deferred) ->
+                val answer = deferred.await()
+                if (answer == null) unanswered += hash else answer.item?.let { result[hash] = it }
+            }
+            remaining = unanswered
         }
-        return result
+        return result.withUnknownHashes(unknown)
     }
+
+    /** Fetches and caches one batch, returning the requested hashes' answers, or null when it failed. */
+    private suspend fun fetchBatch(
+        apiKey: String,
+        fingerprint: String,
+        batch: List<String>,
+        owned: Map<String, CompletableDeferred<Answer?>>
+    ): Map<String, LocalDebridCachedItem>? =
+        batchPermits.withPermit {
+            val found = fetchTorbox(apiKey, batch) ?: return@withPermit null
+            val unchecked = found.unknownHashes
+            val items = LinkedHashMap<String, LocalDebridCachedItem>()
+            batch.forEach { hash ->
+                val item = found[hash] ?: return@forEach
+                if (item.files.isNotEmpty()) {
+                    torboxTorrentKey(apiKey, hash)?.let { torboxIndex.putCachedFiles(it, item.files) }
+                }
+                items[hash] = item.copy(files = emptyList())
+            }
+            synchronized(cacheLock) {
+                val now = nowMs()
+                batch.filterNot { it in unchecked }.forEach { hash ->
+                    val key = "$fingerprint:$hash"
+                    val item = items[hash]
+                    answers[key] = CacheEntry(item, now + if (item == null) 30_000 else 120_000)
+                    owned[hash]?.let { deferred ->
+                        pending.remove(key, deferred)
+                        deferred.complete(Answer(item))
+                    }
+                }
+                while (answers.size > 2048) answers.remove(answers.keys.first())
+            }
+            items.withUnknownHashes(unchecked)
+        }
 
     /**
      * Aliases are resolved before the answers are cached: TorBox answers an alias under its canonical
@@ -100,7 +181,7 @@ class LocalDebridService @Inject constructor(
      */
     private suspend fun fetchTorbox(apiKey: String, hashes: List<String>): Map<String, LocalDebridCachedItem>? {
         val cached = requestTorboxCached(apiKey, hashes) ?: return null
-        return resolveTorboxAliasMatches(cached, hashes) { hash ->
+        return resolveTorboxAliasMatches(cached, hashes, aliasPermits) { hash ->
             requestTorboxCached(apiKey, listOf(hash))
         }
     }
@@ -110,10 +191,12 @@ class LocalDebridService @Inject constructor(
         hashes: List<String>
     ): Map<String, LocalDebridCachedItem>? =
         try {
-            val response = torboxApi.checkCached(
-                authorization = "Bearer ${apiKey.trim()}",
-                body = TorboxCheckCachedRequestDto(hashes = hashes)
-            )
+            val response = retryTorboxRateLimit {
+                torboxApi.checkCached(
+                    authorization = "Bearer ${apiKey.trim()}",
+                    body = TorboxCheckCachedRequestDto(hashes = hashes)
+                )
+            }
             val body = response.body()
             if (!response.isSuccessful || body?.success == false) {
                 null
@@ -121,7 +204,8 @@ class LocalDebridService @Inject constructor(
                 body?.data.orEmpty().mapKeys { it.key.lowercase() }.mapValues { (_, value) ->
                     LocalDebridCachedItem(
                         name = value.name,
-                        size = value.size
+                        size = value.size,
+                        files = value.files.orEmpty()
                     )
                 }
             }
@@ -167,11 +251,14 @@ class LocalDebridService @Inject constructor(
 /**
  * TorBox matches hashes through its alternative-hash index and answers with the
  * canonical hash as key, so an alias hit would otherwise read as a cache miss.
+ * [fetchCached] answers null when a lookup failed; that hash is reported in
+ * [unknownHashes] rather than as a miss. [permits] bounds the lookups in flight.
  */
 internal suspend fun resolveTorboxAliasMatches(
     cached: Map<String, LocalDebridCachedItem>,
     requestedHashes: List<String>,
-    fetchCached: suspend (String) -> Map<String, LocalDebridCachedItem>? = { null }
+    permits: Semaphore = Semaphore(TORBOX_ALIAS_CONCURRENCY),
+    fetchCached: suspend (String) -> Map<String, LocalDebridCachedItem>?
 ): Map<String, LocalDebridCachedItem> {
     if (cached.keys.all { it in requestedHashes }) return cached
     // One requested hash: every returned entry can only be its match.
@@ -185,20 +272,27 @@ internal suspend fun resolveTorboxAliasMatches(
             .filter { it !in resolved }
             .map { hash ->
                 async {
-                    val item = try {
-                        fetchCached(hash)?.values?.firstOrNull()
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        null
+                    val answer = permits.withPermit {
+                        try {
+                            fetchCached(hash)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                    hash to item
+                    hash to answer
                 }
             }
             .awaitAll()
     }
-    matches.forEach { (hash, item) ->
-        if (item != null) resolved[hash] = item
+    val failed = mutableSetOf<String>()
+    matches.forEach { (hash, answer) ->
+        if (answer == null) {
+            failed += hash
+        } else {
+            answer.values.firstOrNull()?.let { resolved[hash] = it }
+        }
     }
-    return resolved
+    return resolved.withUnknownHashes(failed)
 }

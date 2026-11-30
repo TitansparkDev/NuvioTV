@@ -9,11 +9,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -26,33 +28,77 @@ class DirectDebridResolver @Inject constructor(
     private val premiumizeResolver: PremiumizeDirectDebridResolver,
     private val localDebridService: LocalDebridService
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
     // Writes hold [mutex]; reads that must not suspend (see [hasPreparedTorboxDeliveryUrl]) rely on this map being concurrent.
     private val resolvedCache = ConcurrentHashMap<String, CachedDirectDebridResolve>()
     private val inFlightResolves = mutableMapOf<String, Deferred<DirectDebridResolveResult>>()
 
-    /** [forceRefresh] drops the in-memory resolved link first, so a new one is requested from the provider. */
+    /**
+     * [forceRefresh] drops the in-memory resolved link first, so a new one is requested from the
+     * provider. A [speculative] resolve is one nobody asked to play yet: a torrent it adds to TorBox
+     * is deleted again unless a later non-speculative request for it arrives within ten minutes.
+     */
     suspend fun resolve(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        forceRefresh: Boolean = false
-    ): DirectDebridResolveResult = resolveInternal(stream, season, episode, refreshed = false, forceRefresh = forceRefresh)
+        forceRefresh: Boolean = false,
+        speculative: Boolean = false
+    ): DirectDebridResolveResult = resolveInternal(
+        stream = stream,
+        season = season,
+        episode = episode,
+        refreshed = false,
+        forceRefresh = forceRefresh,
+        speculative = speculative
+    )
+
+    /**
+     * A new link for [identity], never the one held in memory. TorBox asks only for the link when it
+     * still knows the ids; other providers resolve as usual.
+     */
+    suspend fun renew(identity: DirectDebridIdentity): DirectDebridResolveResult {
+        val providerId = DebridProviders.byId(identity.provider)?.id ?: return DirectDebridResolveResult.Error
+        if (identity.infoHash.isBlank()) return DirectDebridResolveResult.Stale
+        val stream = identity.toDirectDebridStream(providerId)
+        if (providerId != DebridProviders.TORBOX_ID) {
+            return resolve(stream, identity.season, identity.episode, forceRefresh = true)
+        }
+
+        val settings = dataStore.settings.first()
+        if (!settings.canResolvePlayableLinks) return DirectDebridResolveResult.Error
+        val torrentKey = torboxTorrentKey(settings.torboxApiKey, identity.infoHash)
+        mutex.withLock {
+            resolvedCache.values.removeAll { cached ->
+                cached.torboxTorrentKey == torrentKey && cached.isForEpisode(identity.season, identity.episode)
+            }
+        }
+        val result = torboxResolver.renew(identity, stream)
+        val cacheIdentity = stream.directDebridResolveIdentity(identity.season, identity.episode)
+        if (cacheIdentity != null && result is DirectDebridResolveResult.Success) {
+            remember(cacheIdentity, result, stream, identity.season, identity.episode, torrentKey, refreshed = false)
+        }
+        return result
+    }
 
     private suspend fun resolveInternal(
         stream: Stream,
         season: Int?,
         episode: Int?,
         refreshed: Boolean,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        speculative: Boolean = false
     ): DirectDebridResolveResult {
         if (!shouldResolveToPlayableStream(stream)) {
             return DirectDebridResolveResult.Stale
         }
+        val torrentKey = stream.torboxIndexKey()
+        // Before the cache is read: this request may join or reuse a speculative resolve.
+        if (!speculative && torrentKey != null) torboxResolver.keepPlayed(torrentKey)
         val identity = stream.directDebridResolveIdentity(season, episode)
         if (identity == null) {
-            return resolveUncached(stream, season, episode)
+            return resolveUncached(stream, season, episode, speculative)
         }
         val cacheKey = identity.key
         if (forceRefresh) {
@@ -64,7 +110,7 @@ class DirectDebridResolver @Inject constructor(
 
         var ownsResolve = false
         val newResolve = scope.async(start = CoroutineStart.LAZY) {
-            resolveUncached(stream, season, episode)
+            resolveUncached(stream, season, episode, speculative)
         }
         val activeResolve = mutex.withLock {
             getCachedResultLocked(cacheKey)?.let { cached ->
@@ -90,30 +136,62 @@ class DirectDebridResolver @Inject constructor(
         return try {
             val result = deferred.await()
             if (ownsResolve && result is DirectDebridResolveResult.Success) {
-                mutex.withLock {
-                    resolvedCache[cacheKey] = CachedDirectDebridResolve(
-                        result = result,
-                        cachedAtMs = System.currentTimeMillis(),
-                        original = DirectDebridOriginal(
-                            stream = stream,
-                            season = season,
-                            episode = episode,
-                            providerId = identity.providerId,
-                            credentialFingerprint = identity.credentialFingerprint
-                        ),
-                        refreshed = refreshed
-                    )
-                }
+                remember(identity, result, stream, season, episode, torrentKey, refreshed)
             }
             result
         } finally {
             if (ownsResolve) {
-                mutex.withLock {
-                    if (inFlightResolves[cacheKey] === deferred) {
-                        inFlightResolves.remove(cacheKey)
+                // A cancelled caller must still release the slot, or later callers join a finished resolve.
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        if (inFlightResolves[cacheKey] === deferred) {
+                            inFlightResolves.remove(cacheKey)
+                        }
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun remember(
+        identity: DirectDebridResolveIdentity,
+        result: DirectDebridResolveResult.Success,
+        stream: Stream,
+        season: Int?,
+        episode: Int?,
+        torrentKey: String?,
+        refreshed: Boolean
+    ) {
+        mutex.withLock {
+            resolvedCache[identity.key] = CachedDirectDebridResolve(
+                result = result,
+                cachedAtMs = System.currentTimeMillis(),
+                original = DirectDebridOriginal(
+                    stream = stream,
+                    season = season,
+                    episode = episode,
+                    providerId = identity.providerId,
+                    credentialFingerprint = identity.credentialFingerprint
+                ),
+                torboxTorrentKey = torrentKey,
+                refreshed = refreshed
+            )
+        }
+    }
+
+    /** The TorBox index key of the torrent this stream resolves to, or null when TorBox would not resolve it. */
+    private suspend fun Stream.torboxIndexKey(): String? {
+        val settings = dataStore.settings.first()
+        return if (needsLocalDebridResolve()) {
+            val account = localTorrentResolveCredential(settings)
+                ?.takeIf { it.provider.id == DebridProviders.TORBOX_ID }
+                ?: return null
+            torboxTorrentKey(account.apiKey, getEffectiveInfoHash(), torrentMagnetUri())
+        } else {
+            val resolve = clientResolve
+                ?.takeIf { DebridProviders.byId(it.service)?.id == DebridProviders.TORBOX_ID }
+                ?: return null
+            torboxTorrentKey(settings.torboxApiKey, resolve.infoHash, resolve.magnetUri)
         }
     }
 
@@ -159,6 +237,9 @@ class DirectDebridResolver @Inject constructor(
     suspend fun cachedPlayableStream(stream: Stream, season: Int?, episode: Int?): Stream? {
         if (!shouldResolveToPlayableStream(stream)) return null
         val cacheKey = stream.directDebridResolveIdentity(season, episode)?.key ?: return null
+        if (getCachedResult(cacheKey) == null) return null
+        // The link is about to be handed to playback, so its torrent must survive speculative cleanup.
+        stream.torboxIndexKey()?.let { torboxResolver.keepPlayed(it) }
         return getCachedResult(cacheKey)?.let { result -> stream.withResolvedDebridUrl(result) }
     }
 
@@ -209,16 +290,25 @@ class DirectDebridResolver @Inject constructor(
     private suspend fun resolveUncached(
         stream: Stream,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        speculative: Boolean
     ): DirectDebridResolveResult {
         if (stream.needsLocalDebridResolve()) {
-            return resolveLocalTorrentStream(stream, season, episode)
+            return resolveLocalTorrentStream(stream, season, episode, speculative)
         }
         return when (DebridProviders.byId(stream.clientResolve?.service)?.id) {
-            DebridProviders.TORBOX_ID -> torboxResolver.resolve(stream, season, episode)
+            DebridProviders.TORBOX_ID -> torboxResolver.resolve(stream, season, episode, cleanupFor(speculative))
             DebridProviders.PREMIUMIZE_ID -> premiumizeResolver.resolve(stream, season, episode)
             DebridProviders.REAL_DEBRID_ID -> realDebridResolver.resolve(stream, season, episode)
             else -> DirectDebridResolveResult.Error
+        }
+    }
+
+    private fun cleanupFor(speculative: Boolean): TorboxSpeculativeCleanup? {
+        if (!speculative) return null
+        return TorboxSpeculativeCleanup(scope) { torrentKey ->
+            // A link to a deleted torrent must not be played from memory.
+            mutex.withLock { resolvedCache.values.removeAll { it.torboxTorrentKey == torrentKey } }
         }
     }
 
@@ -271,7 +361,8 @@ class DirectDebridResolver @Inject constructor(
     private suspend fun resolveLocalTorrentStream(
         stream: Stream,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        speculative: Boolean
     ): DirectDebridResolveResult {
         val settings = dataStore.settings.first()
         val account = localTorrentResolveCredential(settings) ?: return DirectDebridResolveResult.MissingApiKey
@@ -316,7 +407,8 @@ class DirectDebridResolver @Inject constructor(
         )
 
         return when (account.provider.id) {
-            DebridProviders.TORBOX_ID -> torboxResolver.resolve(resolveStream, season, episode)
+            DebridProviders.TORBOX_ID ->
+                torboxResolver.resolve(resolveStream, season, episode, cleanupFor(speculative))
             DebridProviders.PREMIUMIZE_ID -> premiumizeResolver.resolve(resolveStream, season, episode)
             else -> DirectDebridResolveResult.Error
         }
@@ -351,8 +443,47 @@ private data class CachedDirectDebridResolve(
     val result: DirectDebridResolveResult.Success,
     val cachedAtMs: Long,
     val original: DirectDebridOriginal,
+    val torboxTorrentKey: String?,
     /** True for a link produced by [DirectDebridResolver.refreshPreparedTorboxUrl]; such a link is not refreshed again. */
     val refreshed: Boolean
+)
+
+private fun CachedDirectDebridResolve.isForEpisode(season: Int?, episode: Int?): Boolean =
+    (original.season ?: original.stream.clientResolve?.season) == season &&
+        (original.episode ?: original.stream.clientResolve?.episode) == episode
+
+private fun DirectDebridIdentity.toDirectDebridStream(providerId: String): Stream = Stream(
+    name = filename,
+    title = filename,
+    description = null,
+    url = null,
+    ytId = null,
+    infoHash = null,
+    fileIdx = null,
+    externalUrl = null,
+    behaviorHints = null,
+    addonName = DebridProviders.instantName(providerId),
+    addonLogo = null,
+    clientResolve = StreamClientResolve(
+        type = "debrid",
+        infoHash = infoHash,
+        fileIdx = fileIdx,
+        magnetUri = "magnet:?xt=urn:btih:$infoHash",
+        sources = null,
+        torrentName = null,
+        filename = filename,
+        mediaType = null,
+        mediaId = null,
+        mediaOnlyId = null,
+        title = null,
+        season = season,
+        episode = episode,
+        service = providerId,
+        serviceIndex = null,
+        serviceExtension = null,
+        isCached = true,
+        stream = null
+    )
 )
 
 private fun CachedDirectDebridResolve.isPreparedTorboxDelivery(url: String): Boolean =
