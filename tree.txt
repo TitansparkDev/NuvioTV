@@ -1160,6 +1160,10 @@ app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncTimelineTimeMa
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/AutomaticSubtitleSync.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/EmbeddedSubtitleTimelineLoader.kt
 app/src/main/java/com/nuvio/tv/ui/screens/player/autosync/SubtitleLanguageMatching.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewCache.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewController.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewFrameSource.kt
+app/src/main/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewUi.kt
 app/src/main/java/com/nuvio/tv/ui/screens/plugin/PluginScreen.kt
 app/src/main/java/com/nuvio/tv/ui/screens/plugin/PluginUiState.kt
 app/src/main/java/com/nuvio/tv/ui/screens/plugin/PluginViewModel.kt
@@ -1537,6 +1541,7 @@ app/src/main/res/values/strings.xml
 app/src/main/res/values/strings_autoplay_wait.xml
 app/src/main/res/values/strings_party.xml
 app/src/main/res/values/strings_ratings.xml
+app/src/main/res/values/strings_seek_preview.xml
 app/src/main/res/values/strings_servers.xml
 app/src/main/res/values/strings_startup_trace.xml
 app/src/main/res/values/themes.xml
@@ -2047,6 +2052,7 @@ app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncSyncedSubtitle
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/AutoSyncTimelineRetimeTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/EmbeddedSubtitleTimelineLoaderTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/player/autosync/RetimedAssSubtitleParserTest.kt
+app/src/test/java/com/nuvio/tv/ui/screens/player/seekpreview/SeekPreviewCacheTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/search/SearchPresentationRulesTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/search/SearchViewModelConcurrencyTest.kt
 app/src/test/java/com/nuvio/tv/ui/screens/search/SearchViewModelPaginationTest.kt
