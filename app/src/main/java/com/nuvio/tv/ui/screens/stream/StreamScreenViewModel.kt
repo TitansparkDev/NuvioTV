@@ -7,9 +7,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.R
 import com.nuvio.tv.core.debrid.DebridStreamPresentation
+import com.nuvio.tv.core.debrid.DirectDebridIdentity
 import com.nuvio.tv.core.debrid.DirectDebridResolveResult
 import com.nuvio.tv.core.debrid.DirectDebridResolver
 import com.nuvio.tv.core.debrid.DirectDebridStreamPreparer
+import com.nuvio.tv.core.debrid.hasDebridDeliveryLink
+import com.nuvio.tv.core.debrid.toDirectDebridStream
 import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
 import com.nuvio.tv.core.diagnostics.StartPhase
 import com.nuvio.tv.core.plugin.PluginManager
@@ -33,6 +36,8 @@ import com.nuvio.tv.data.local.PlayerSettings
 import com.nuvio.tv.data.local.PlayerSettingsDataStore
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamBadgeSettingsDataStore
+import com.nuvio.tv.data.local.CachedStreamLink
+import com.nuvio.tv.data.local.StreamLinkReusePolicy
 import com.nuvio.tv.data.local.StreamLinkCacheDataStore
 import com.nuvio.tv.data.local.BingeGroupCacheDataStore
 import com.nuvio.tv.data.mediaserver.ServerPlayback
@@ -83,11 +88,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 private const val TAG = "StreamScreenViewModel"
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
 private const val STREAM_FILTER_PAGE_SIZE = 100
+private const val CACHED_LINK_RESOLVE_TIMEOUT_MS = 15_000L
 
 @HiltViewModel
 class StreamScreenViewModel @Inject constructor(
@@ -499,9 +506,10 @@ class StreamScreenViewModel @Inject constructor(
             }
 
             if (!autoPlayHandledForSession && playerSettings.streamReuseLastLinkEnabled) {
+                val maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
                 val cached = streamLinkCacheDataStore.getValid(
                     contentKey = streamCacheKey,
-                    maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
+                    maxAgeMs = maxAgeMs
                 )
                 // A Usenet release opens again like a chosen result, with today's providers, unless
                 // it has failed since or no provider is enabled; the list then shows as usual.
@@ -522,27 +530,29 @@ class StreamScreenViewModel @Inject constructor(
                         }
                     }?.takeUnless { com.nuvio.tv.core.usenet.UnplayableReleases.get(context).contains(it) }
                 }
+                // Null when the saved link cannot be reopened: the search then runs as usual.
+                val reopened = cached?.takeIf { it.nzbUrl == null }?.let { reopenCachedLink(it, maxAgeMs) }
                 if (cachedUsenet != null) {
                     autoPlayHandledForSession = true
                     resolvedAutoPlayTarget = true
                     updateUiStateIfChanged { it.copy(autoPlayStream = cachedUsenet, showDirectAutoPlayOverlay = true) }
-                } else if (cached != null && cached.nzbUrl == null) {
+                } else if (reopened != null) {
                     autoPlayHandledForSession = true
                     resolvedAutoPlayTarget = true
-                    val isCachedTorrent = cached.infoHash != null && cached.url.isNullOrBlank()
+                    val isCachedTorrent = reopened.infoHash != null && reopened.url.isNullOrBlank()
                     val showOverlay = playerSettings.playerPreference == PlayerPreference.EXTERNAL
                     updateUiStateIfChanged {
                         it.copy(
                             autoPlayPlaybackInfo = StreamPlaybackInfo(
-                                url = cached.url.takeIf { u -> u.isNotBlank() },
+                                url = reopened.url.takeIf { u -> u.isNotBlank() },
                                 title = title,
-                                streamName = cached.streamName,
-                                year = cached.year ?: year,
+                                streamName = reopened.streamName,
+                                year = reopened.year ?: year,
                                 isExternal = false,
                                 isTorrent = isCachedTorrent,
-                                infoHash = cached.infoHash,
+                                infoHash = reopened.infoHash,
                                 ytId = null,
-                                headers = cached.headers,
+                                headers = reopened.headers,
                                 contentId = contentId ?: videoId.substringBefore(":"),
                                 contentType = contentType,
                                 contentName = contentName ?: title,
@@ -553,20 +563,20 @@ class StreamScreenViewModel @Inject constructor(
                                 season = season,
                                 episode = episode,
                                 episodeTitle = episodeName,
-                                bingeGroup = cached.bingeGroup,
+                                bingeGroup = reopened.bingeGroup,
                                 profileId = playbackProfileId,
-                                filename = cached.filename,
-                                videoHash = cached.videoHash,
-                                videoSize = cached.videoSize,
-                                fileIdx = cached.fileIdx,
-                                sources = cached.sources,
-                                contentLanguage = cached.contentLanguage ?: contentLanguage,
-                                audioDelayMs = cached.audioDelayMs,
-                                audioDelayLanguage = cached.audioDelayLanguage,
-                                clearKeys = cached.clearKeys,
-                                addonName = cached.addonName,
-                                addonLogo = cached.addonLogo,
-                                streamDescription = cached.streamDescription,
+                                filename = reopened.filename,
+                                videoHash = reopened.videoHash,
+                                videoSize = reopened.videoSize,
+                                fileIdx = reopened.fileIdx,
+                                sources = reopened.sources,
+                                contentLanguage = reopened.contentLanguage ?: contentLanguage,
+                                audioDelayMs = reopened.audioDelayMs,
+                                audioDelayLanguage = reopened.audioDelayLanguage,
+                                clearKeys = reopened.clearKeys,
+                                addonName = reopened.addonName,
+                                addonLogo = reopened.addonLogo,
+                                streamDescription = reopened.streamDescription,
                                 fromLinkCache = true
                             ),
                             showDirectAutoPlayOverlay = showOverlay || it.showDirectAutoPlayOverlay,
@@ -1463,6 +1473,65 @@ class StreamScreenViewModel @Inject constructor(
         }
     }
 
+    /**
+     * [cached] with the link to open for it now, following [StreamLinkReusePolicy]: the add-on URL
+     * again, or a new debrid link for the same file. Null when there is no link to open.
+     */
+    private suspend fun reopenCachedLink(cached: CachedStreamLink, maxAgeMs: Long): CachedStreamLink? =
+        when (val decision = StreamLinkReusePolicy.decide(cached, maxAgeMs, System.currentTimeMillis())) {
+            is StreamLinkReusePolicy.Decision.Replay -> cached.copy(url = decision.url)
+            is StreamLinkReusePolicy.Decision.Resolve -> resolveCachedDebridLink(cached, decision.identity)
+            StreamLinkReusePolicy.Decision.Expired -> null
+        }
+
+    private suspend fun resolveCachedDebridLink(
+        cached: CachedStreamLink,
+        identity: DirectDebridIdentity
+    ): CachedStreamLink? {
+        val result = withTimeoutOrNull(CACHED_LINK_RESOLVE_TIMEOUT_MS) {
+            directDebridResolver.resolve(identity.toDirectDebridStream(), identity.season, identity.episode)
+        }
+        if (result !is DirectDebridResolveResult.Success) {
+            // The file is gone for good; after any other failure the entry may work next time.
+            if (result == DirectDebridResolveResult.Stale || result == DirectDebridResolveResult.NotCached) {
+                streamLinkCacheDataStore.remove(streamCacheKey)
+            }
+            return null
+        }
+        val fresh = cached.copy(
+            url = result.url,
+            originalUrl = null,
+            headers = emptyMap(),
+            filename = result.filename ?: cached.filename,
+            videoSize = result.videoSize ?: cached.videoSize
+        )
+        pendingCacheSaveJob = viewModelScope.launch {
+            streamLinkCacheDataStore.save(
+                contentKey = streamCacheKey,
+                url = fresh.url,
+                streamName = fresh.streamName,
+                headers = null,
+                filename = fresh.filename,
+                videoHash = fresh.videoHash,
+                videoSize = fresh.videoSize,
+                infoHash = fresh.infoHash,
+                fileIdx = fresh.fileIdx,
+                sources = fresh.sources,
+                bingeGroup = fresh.bingeGroup,
+                contentLanguage = fresh.contentLanguage,
+                year = fresh.year,
+                audioDelayMs = fresh.audioDelayMs,
+                audioDelayLanguage = fresh.audioDelayLanguage,
+                clearKeys = fresh.clearKeys,
+                addonName = fresh.addonName,
+                addonLogo = fresh.addonLogo,
+                streamDescription = fresh.streamDescription,
+                directDebrid = identity
+            )
+        }
+        return fresh
+    }
+
     private var streamResolutionJob: Job? = null
     private var usenetPlayerLaunchJob: Job? = null
     private val pendingUsenetPlayback = com.nuvio.tv.core.usenet.PendingUsenetPlayback { url ->
@@ -1644,6 +1713,12 @@ class StreamScreenViewModel @Inject constructor(
                 // Save resolved URL to cache for reuse last link
                 if (!result.url.isNullOrBlank()) {
                     pendingCacheSaveJob = viewModelScope.launch {
+                        val identity = directDebridResolver.identityOf(stream, season, episode, result.filename)
+                        if (identity == null) {
+                            // It could only be replayed, which a debrid link never is.
+                            streamLinkCacheDataStore.remove(streamCacheKey)
+                            return@launch
+                        }
                         streamLinkCacheDataStore.save(
                             contentKey = streamCacheKey,
                             url = result.url,
@@ -1659,7 +1734,8 @@ class StreamScreenViewModel @Inject constructor(
                             year = year,
                             addonName = resolved.addonName,
                             addonLogo = resolved.addonLogo,
-                            streamDescription = resolved.streamDescription
+                            streamDescription = resolved.streamDescription,
+                            directDebrid = identity
                         )
                     }
                 }
@@ -2017,6 +2093,13 @@ class StreamScreenViewModel @Inject constructor(
         val url = playbackInfo.url
         if (saveLastLink && !url.isNullOrBlank() && !playbackInfo.isExternal) {
             pendingCacheSaveJob = viewModelScope.launch {
+                // A link resolved ahead of the choice is a debrid link too.
+                val debridLink = stream.hasDebridDeliveryLink()
+                val identity = if (debridLink) directDebridResolver.identityOf(stream, season, episode) else null
+                if (debridLink && identity == null) {
+                    streamLinkCacheDataStore.remove(streamCacheKey)
+                    return@launch
+                }
                 streamLinkCacheDataStore.save(
                     contentKey = streamCacheKey,
                     url = url,
@@ -2035,7 +2118,9 @@ class StreamScreenViewModel @Inject constructor(
                     clearKeys = playbackInfo.clearKeys,
                     addonName = playbackInfo.addonName,
                     addonLogo = playbackInfo.addonLogo,
-                    streamDescription = playbackInfo.streamDescription
+                    streamDescription = playbackInfo.streamDescription,
+                    originalUrl = url.takeIf { identity == null },
+                    directDebrid = identity
                 )
             }
         }

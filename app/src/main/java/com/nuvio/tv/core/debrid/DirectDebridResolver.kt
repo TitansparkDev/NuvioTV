@@ -234,6 +234,22 @@ class DirectDebridResolver @Inject constructor(
     fun hasPreparedTorboxDeliveryUrl(url: String): Boolean =
         resolvedCache.values.any { cached -> cached.isPreparedTorboxDelivery(url) }
 
+    /**
+     * What must be saved to resolve [stream]'s file again later, or null when it names no torrent or
+     * no provider. [filename] is the resolved file's name, when known.
+     */
+    suspend fun identityOf(
+        stream: Stream,
+        season: Int?,
+        episode: Int?,
+        filename: String? = null
+    ): DirectDebridIdentity? {
+        val providerId = DebridProviders.byId(stream.clientResolve?.service)?.id
+            ?: dataStore.settings.first().activeResolverProviderId
+            ?: return null
+        return directDebridIdentityOf(stream, providerId, season, episode, filename)
+    }
+
     suspend fun cachedPlayableStream(stream: Stream, season: Int?, episode: Int?): Stream? {
         if (!shouldResolveToPlayableStream(stream)) return null
         val cacheKey = stream.directDebridResolveIdentity(season, episode)?.key ?: return null
@@ -451,40 +467,6 @@ private data class CachedDirectDebridResolve(
 private fun CachedDirectDebridResolve.isForEpisode(season: Int?, episode: Int?): Boolean =
     (original.season ?: original.stream.clientResolve?.season) == season &&
         (original.episode ?: original.stream.clientResolve?.episode) == episode
-
-private fun DirectDebridIdentity.toDirectDebridStream(providerId: String): Stream = Stream(
-    name = filename,
-    title = filename,
-    description = null,
-    url = null,
-    ytId = null,
-    infoHash = null,
-    fileIdx = null,
-    externalUrl = null,
-    behaviorHints = null,
-    addonName = DebridProviders.instantName(providerId),
-    addonLogo = null,
-    clientResolve = StreamClientResolve(
-        type = "debrid",
-        infoHash = infoHash,
-        fileIdx = fileIdx,
-        magnetUri = "magnet:?xt=urn:btih:$infoHash",
-        sources = null,
-        torrentName = null,
-        filename = filename,
-        mediaType = null,
-        mediaId = null,
-        mediaOnlyId = null,
-        title = null,
-        season = season,
-        episode = episode,
-        service = providerId,
-        serviceIndex = null,
-        serviceExtension = null,
-        isCached = true,
-        stream = null
-    )
-)
 
 private fun CachedDirectDebridResolve.isPreparedTorboxDelivery(url: String): Boolean =
     original.providerId == DebridProviders.TORBOX_ID && result.url == url

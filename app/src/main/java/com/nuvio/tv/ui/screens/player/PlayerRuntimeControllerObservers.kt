@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.data.local.FrameRateMatchingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
+import com.nuvio.tv.data.local.StreamLinkReusePolicy
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.domain.model.WatchProgress
@@ -52,52 +53,21 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
 
     // Compute hash lazily for providers that support OpenSubtitles-style matching.
     if (currentVideoHash == null && currentStreamUrl.isNotBlank()) {
-        val result = OpenSubtitlesHasher.compute(currentStreamUrl, currentHeaders)
+        // Read before the hash is computed: another source may be playing by then.
+        val hashedUrl = currentStreamUrl
+        val hashedHeaders = currentHeaders
+        val hashedCacheKey = streamCacheKey
+        val torrentInfoHash = currentInfoHash?.takeIf { isTorrentStream }
+        val result = OpenSubtitlesHasher.compute(hashedUrl, hashedHeaders)
         if (result != null) {
             currentVideoHash = result.hash
             if (currentVideoSize == null) currentVideoSize = result.fileSize
-            val key = streamCacheKey
-            if (key != null) {
-                val state = _uiState.value
-                val torrentInfoHash = currentInfoHash
-                if (isTorrentStream && torrentInfoHash != null) {
-                    streamLinkCacheDataStore.save(
-                        contentKey = key,
-                        url = "",
-                        streamName = state.currentStreamName ?: title,
-                        headers = emptyMap(),
-                        filename = currentFilename,
-                        videoHash = currentVideoHash,
-                        videoSize = currentVideoSize,
-                        infoHash = torrentInfoHash,
-                        fileIdx = currentFileIdx,
-                        sources = currentTorrentSources,
-                        bingeGroup = currentStreamBingeGroup,
-                        contentLanguage = contentLanguage,
-                        year = year,
-                        addonName = currentAddonName,
-                        addonLogo = currentAddonLogo,
-                        streamDescription = currentStreamDescription
-                    )
-                } else if (currentStreamUrl.isNotBlank() && !isServerStream) {
-                    streamLinkCacheDataStore.save(
-                        contentKey = key,
-                        url = currentStreamUrl,
-                        streamName = state.currentStreamName ?: title,
-                        headers = currentHeaders,
-                        filename = currentFilename,
-                        videoHash = currentVideoHash,
-                        videoSize = currentVideoSize,
-                        infoHash = state.currentStreamInfoHash,
-                        fileIdx = state.currentStreamFileIdx,
-                        bingeGroup = currentStreamBingeGroup,
-                        contentLanguage = contentLanguage,
-                        year = year,
-                        clearKeys = currentClearKeys,
-                        addonName = currentAddonName,
-                        addonLogo = currentAddonLogo,
-                        streamDescription = currentStreamDescription
-                    )
+            if (hashedCacheKey != null && !isServerStream) {
+                // Only the hash is added to the saved link, so its identity and issue time stay.
+                streamLinkCacheDataStore.updateVideoMetadata(hashedCacheKey, result.hash, currentVideoSize) { entry ->
+                    StreamLinkReusePolicy.isSavedFor(entry, hashedUrl, torrentInfoHash) { url, headers ->
+                        PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers).url
+                    }
                 }
             }
         }
