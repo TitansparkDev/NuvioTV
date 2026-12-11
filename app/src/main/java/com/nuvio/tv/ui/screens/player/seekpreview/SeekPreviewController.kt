@@ -108,28 +108,38 @@ internal class SeekPreviewController(
     private suspend fun decode(bucketMs: Long) {
         val requestedFrom = target ?: return
         try {
+            val opening = source == null
             val active = source ?: ExoSeekPreviewFrameSource(context, requestedFrom).also { source = it }
-            val bitmap = withTimeoutOrNull(SeekPreviewCache.FRAME_TIMEOUT_MS) { active.frameAt(bucketMs) }
+            val timeoutMs = if (opening) SeekPreviewCache.OPEN_TIMEOUT_MS else SeekPreviewCache.FRAME_TIMEOUT_MS
+            val bitmap = withTimeoutOrNull(timeoutMs) { active.frameAt(bucketMs) }
             if (bitmap == null) {
-                disable("no frame within ${SeekPreviewCache.FRAME_TIMEOUT_MS} ms")
+                fail("no frame within $timeoutMs ms (${if (opening) "opening" else "seeking"})")
             } else {
                 cache.completed(bucketMs, bitmap.asImageBitmap())
-                if (cache.isDisabled) disable("frame arrived too late") else showFrame()
+                showFrame()
             }
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
             // The message can carry the stream URL, so only the type is logged.
-            disable(error.javaClass.simpleName)
+            fail(error.javaClass.simpleName)
         }
     }
 
-    private fun disable(reason: String) {
-        Log.w(TAG, "Seek previews are off for this playback: $reason")
+    /**
+     * One request went wrong. The grabber is thrown away either way - a stuck or broken one
+     * would fail every later request too - and the cache decides whether to try again.
+     */
+    private fun fail(reason: String) {
         cache.failed()
-        isShowing = false
-        frame = null
         releaseSource()
+        if (cache.isDisabled) {
+            Log.w(TAG, "Seek previews are off for this playback: $reason")
+            isShowing = false
+            frame = null
+        } else {
+            Log.i(TAG, "Seek preview request failed, will retry: $reason")
+        }
     }
 
     private fun releaseSource() {

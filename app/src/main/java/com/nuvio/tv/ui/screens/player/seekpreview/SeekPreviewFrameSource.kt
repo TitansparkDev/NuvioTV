@@ -49,6 +49,28 @@ private const val FRAME_HEIGHT_PX = FRAME_WIDTH_PX * 9 / 16
 private const val GRABBER_MIN_BUFFER_MS = 1_000
 private const val GRABBER_MAX_BUFFER_MS = 2_000
 
+/**
+ * A 4K remux runs at 60-100 Mbit/s, so two seconds of it is 15-25 MB per scrub step. One
+ * keyframe is all a thumbnail needs, and capping the bytes keeps the grabber from competing
+ * with the main player for the same debrid connection.
+ */
+private const val GRABBER_TARGET_BUFFER_BYTES = 12 * 1024 * 1024
+
+/**
+ * Software decoders first. On most TV chips the main player already holds the only hardware
+ * decoder that can do 4K HEVC or Dolby Vision, and asking for a second one fails outright -
+ * which is why previews used to vanish on exactly the files people scrub through most. One
+ * keyframe at a time is light work for a software decoder. Media3 still moves decoders that
+ * cannot handle the format to the back, and decoder fallback reaches the hardware one if the
+ * software decoder will not start.
+ */
+@OptIn(UnstableApi::class)
+private val SoftwareFirstCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+    MediaCodecSelector.DEFAULT
+        .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+        .sortedByDescending { it.softwareOnly }
+}
+
 /** The file previews are decoded from, as the main player requests it. */
 internal data class SeekPreviewTarget(val url: String, val headers: Map<String, String>)
 
@@ -121,6 +143,8 @@ private class ExoFrameGrabber(context: Context, private val target: SeekPreviewT
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(GRABBER_MIN_BUFFER_MS, GRABBER_MAX_BUFFER_MS, 0, 0)
+                    .setTargetBufferBytes(GRABBER_TARGET_BUFFER_BYTES)
+                    .setPrioritizeTimeOverSizeThresholds(false)
                     .build()
             )
             .setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -230,7 +254,8 @@ private class ExoFrameGrabber(context: Context, private val target: SeekPreviewT
         eventListener: VideoRendererEventListener
     ) : MediaCodecVideoRenderer(
         MediaCodecVideoRenderer.Builder(context)
-            .setMediaCodecSelector(MediaCodecSelector.DEFAULT)
+            .setMediaCodecSelector(SoftwareFirstCodecSelector)
+            .setEnableDecoderFallback(true)
             .setAllowedJoiningTimeMs(0)
             .setEventHandler(eventHandler)
             .setEventListener(eventListener)

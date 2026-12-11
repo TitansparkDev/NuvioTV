@@ -110,13 +110,30 @@ class SeekPreviewCacheTest {
     }
 
     @Test
-    fun `one decoder failure turns requests off for the playback`() {
+    fun `one decoder failure is retried after a pause and keeps earlier frames`() {
         requestAndComplete(10_000)
         cache.scrubTo(20_000)
         now += 150
         assertEquals(SeekPreviewStep.Request(20_000), step())
 
         cache.failed()
+
+        assertFalse(cache.isDisabled)
+        assertEquals(1, cache.size)
+        assertEquals(SeekPreviewStep.Wait(SeekPreviewCache.RETRY_BACKOFF_MS), step())
+        now += SeekPreviewCache.RETRY_BACKOFF_MS
+        assertEquals(SeekPreviewStep.Request(20_000), step())
+    }
+
+    @Test
+    fun `three failures in a row turn requests off for the playback`() {
+        requestAndComplete(10_000)
+        cache.scrubTo(20_000)
+        repeat(SeekPreviewCache.MAX_FAILURES) {
+            now += SeekPreviewCache.RETRY_BACKOFF_MS
+            assertEquals(SeekPreviewStep.Request(20_000), step())
+            cache.failed()
+        }
 
         assertTrue(cache.isDisabled)
         assertEquals(0, cache.size)
@@ -128,15 +145,35 @@ class SeekPreviewCacheTest {
     }
 
     @Test
-    fun `a frame slower than eight seconds turns previews off`() {
+    fun `a success resets the failure count`() {
+        cache.scrubTo(10_000)
+        repeat(SeekPreviewCache.MAX_FAILURES - 1) {
+            now += SeekPreviewCache.RETRY_BACKOFF_MS
+            assertEquals(SeekPreviewStep.Request(10_000), step())
+            cache.failed()
+        }
+        now += SeekPreviewCache.RETRY_BACKOFF_MS
+        assertEquals(SeekPreviewStep.Request(10_000), step())
+        cache.completed(10_000, "frame")
+
+        cache.scrubTo(20_000)
+        now += SeekPreviewCache.RETRY_BACKOFF_MS
+        assertEquals(SeekPreviewStep.Request(20_000), step())
+        cache.failed()
+
+        assertFalse(cache.isDisabled)
+    }
+
+    @Test
+    fun `a slow frame is still kept`() {
         cache.scrubTo(10_000)
         now += 150
         step()
-        now += 8_001
+        now += 12_000
         cache.completed(10_000, "late")
 
-        assertTrue(cache.isDisabled)
-        assertEquals(0, cache.size)
+        assertFalse(cache.isDisabled)
+        assertEquals(1, cache.size)
     }
 
     @Test
