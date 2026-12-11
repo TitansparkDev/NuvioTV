@@ -30,6 +30,14 @@ class SurpriseRollAgainViewModel @Inject constructor(
 
     val lastPickId: StateFlow<String?> = engine.lastPickId
 
+    /** Where the current pick came from and, for Gemini, why. */
+    val lastPick: StateFlow<RollResult.Picked?> = engine.lastPick
+
+    /** Leaving to the home screen ends the sitting, so the buttons do not linger. */
+    fun finish() {
+        engine.endSession()
+    }
+
     private val _state = MutableStateFlow(RollAgainState())
     val state: StateFlow<RollAgainState> = _state.asStateFlow()
 

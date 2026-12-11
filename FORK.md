@@ -1,6 +1,6 @@
 # What this fork changes
 
-`Titanspark21/NuvioTV` tracks [NuvioMedia/NuvioTV](https://github.com/NuvioMedia/NuvioTV)
+`TitansparkDev/NuvioTV` (formerly `Titanspark21/NuvioTV`) tracks [NuvioMedia/NuvioTV](https://github.com/NuvioMedia/NuvioTV)
 and merges it every 6 hours, publishing a signed APK whenever upstream moves. Everything
 below is this fork's own work, sitting as ordinary commits on top of upstream.
 
@@ -11,9 +11,29 @@ changelog.
 
 ## Features added
 
-**Surprise me** — pick something to watch from your recommendation addons, as a full screen and
-as a shuffle button on a show's detail page. Long-press picks the stream yourself instead of
-auto-playing; the next suggestion is preloaded so a re-roll is instant.
+**Surprise me** — pick something to watch from your recommendation addons (BingeCat, Simkl,
+Trakt), as an animated full screen and as a shuffle button on a show's detail page. A rolled
+title shows *Roll again* and *Done* (straight back to Home, skipping every earlier roll; Back
+still walks through them). Long-press picks the stream yourself instead of auto-playing; the
+next suggestion is preloaded so a re-roll is instant.
+
+Optional **Gemini picks**: add a free Google AI Studio key on the Surprise me screen and Gemini
+joins the rotation, suggesting titles from this profile's watch history and library with a
+one-line reason shown under the title. Only titles and years are sent; every suggestion is
+checked against TMDB before it is offered.
+
+**Real-Debrid in Nuvio Instant, and several debrid accounts at once** (ported from
+[ysosrs123/NuvioTV-Fork](https://github.com/ysosrs123/NuvioTV-Fork)). Real-Debrid signs in by
+device code or API key. Every connected account is used: torrents are cache-checked on TorBox
+and Premiumize, and anything already in your Real-Debrid account counts as cached. A torrent no
+account reports cached is still tried on Real-Debrid when you press it (Real-Debrid has no
+cache-check API); it is only kept if Real-Debrid already has it. "Try first" in Debrid settings
+picks which account answers when more than one has a title.
+
+**Seek previews that actually appear** — the thumbnail grabber now decodes with a software
+decoder (the main player usually holds the only hardware 4K/Dolby Vision decoder), downloads at
+most 12 MB per frame, gives the first frame 20 s to open the file, and only gives up after three
+failures in a row instead of the first.
 
 **Play a random episode** from any show's detail page, and keep shuffling from the player.
 
@@ -86,32 +106,23 @@ at build time and uploaded ProGuard mappings — is not applied.
 
 ## Deliberately kept
 
-Upstream is removing the built-in debrid integration for app-store-policy reasons. **This fork
-keeps Torbox Instant**, and guards it: `scripts/check-torbox-instant.sh` runs on every sync and
-fails the release if any of the 16 files it is built from is deleted *or emptied out*, if the
-provider loses one of its four capabilities, or if the runbook disappears. Nothing is published
-when it trips, and a GitHub issue is opened. Full detail and the restore procedure:
-[`preservation/TORBOX-INSTANT.md`](preservation/TORBOX-INSTANT.md). A known-good snapshot is
-tagged `torbox-instant-v1` and pushed.
-
-Also kept, against what other forks strip: **all four ABIs and the universal APK**, the
+Kept, against what other forks strip: **all four ABIs and the universal APK**, the
 **Android TV channel/preview-program sync** that feeds the Google TV home screen rows, the
 **home layout picker**, **colour themes**, and the **IAMF and MPEG-H audio decoders**.
 
 ## Release automation
 
 `.github/workflows/fork-sync-and-release.yml` merges upstream every 6 hours and publishes
-a signed release only if everything passes. Three things can stop it, and each opens a GitHub
+a signed release only if everything passes. Two things can stop it, and each opens a GitHub
 issue rather than only reddening the Actions tab:
 
 | What happened | What you get |
 | --- | --- |
 | Upstream edited the same lines this fork changes | "Upstream sync needs a hand" |
-| Torbox Instant is missing or gutted | "Torbox Instant is missing - sync halted" |
 | Anything else — build failure, bad secret, failed publish | "Upstream sync failed" |
 
 Each de-duplicates: a repeat failure comments on the open issue instead of filing a new one
-every 6 hours. In all three cases nothing is pushed and nothing is published, so the TV keeps
+every 6 hours. In both cases nothing is pushed and nothing is published, so the TV keeps
 offering the last good build.
 
 ---

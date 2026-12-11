@@ -44,6 +44,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
@@ -81,7 +82,9 @@ import com.nuvio.tv.ui.components.MDBListRatingsRow
 import com.nuvio.tv.ui.components.SynopsisDescription
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -139,6 +142,9 @@ fun HeroContentSection(
     onRandomEpisodeLongPress: (() -> Unit)? = null,
     onRollAgainClick: (() -> Unit)? = null,
     isRollingAgain: Boolean = false,
+    onSurpriseDoneClick: (() -> Unit)? = null,
+    surprisePickedBy: String? = null,
+    surpriseReason: String? = null,
     onTruncationChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -296,6 +302,18 @@ fun HeroContentSection(
                             )
                         }
 
+                        // Fork: leaves a run of rolled titles in one press. Each roll
+                        // stacks a detail page so Back can revisit earlier picks; this is
+                        // for when you do not want to.
+                        if (onSurpriseDoneClick != null) {
+                            ActionIconButton(
+                                icon = Icons.Default.Home,
+                                contentDescription = stringResource(R.string.surprise_me_home),
+                                onClick = onSurpriseDoneClick,
+                                onFocused = onHeroActionFocused
+                            )
+                        }
+
                         ActionIconButton(
                             icon = if (isInLibrary) Icons.Default.Bookmark else null,
                             painter = if (!isInLibrary) {
@@ -371,6 +389,11 @@ fun HeroContentSection(
                     }
 
                     Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
+
+                    if (surprisePickedBy != null) {
+                        SurprisePickLine(source = surprisePickedBy, reason = surpriseReason)
+                        Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
+                    }
 
                     // Director/Writer line above description
                     if (!creditLine.isNullOrBlank()) {
@@ -1001,4 +1024,41 @@ private fun MetaInfoDivider() {
         style = MaterialTheme.typography.labelLarge,
         color = NuvioTheme.extendedColors.textTertiary
     )
+}
+
+/**
+ * Fork: under the action row on a rolled title - where the pick came from and, when the
+ * source gave one (Gemini does), why it suits you. Fades in so it reads as part of the
+ * roll landing rather than a fixed label.
+ */
+@Composable
+private fun SurprisePickLine(source: String, reason: String?) {
+    val alpha = remember(source, reason) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(source, reason) {
+        alpha.animateTo(1f, androidx.compose.animation.core.tween(500, delayMillis = 200))
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth(0.6f)
+            .graphicsLayer { this.alpha = alpha.value },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+    ) {
+        Icon(
+            imageVector = Icons.Default.AutoAwesome,
+            contentDescription = null,
+            tint = NuvioTheme.colors.Primary,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = buildString {
+                append(stringResource(R.string.surprise_me_picked_by, source))
+                if (!reason.isNullOrBlank()) append(" · ").append(reason)
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = NuvioTheme.extendedColors.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

@@ -1424,8 +1424,8 @@
     <string name="debrid_cloud_library_description">Browse and play files already in your connected accounts.</string>
     <string name="debrid_enable_title">Resolve playable links</string>
     <string name="debrid_enable_subtitle">Ask a connected service for playable links when a result needs it. This may add the item to that service.</string>
-    <string name="debrid_resolve_with">Resolve with</string>
-    <string name="debrid_resolve_with_description">Choose which connected account handles playable links.</string>
+    <string name="debrid_resolve_with">Try first</string>
+    <string name="debrid_resolve_with_description">Every connected account is used. This one is asked first when more than one has a title.</string>
     <string name="debrid_add_key_first">Connect an account first.</string>
     <string name="debrid_section_account">Accounts</string>
     <string name="debrid_section_instant_playback">Link Preparation</string>
@@ -3617,6 +3617,14 @@
     <string name="surprise_me_only_new_hint">Skip anything already in my library</string>
     <string name="surprise_me_include_watched_hint">Old favourites are fair game</string>
     <string name="nav_surprise_me">Surprise me</string>
+    <string name="surprise_me_home">Done, back to home</string>
+    <string name="surprise_me_picked_by">Picked by %1$s</string>
+    <string name="surprise_me_rolling_hint">Shuffling through your recommendations</string>
+    <string name="surprise_me_ai_on">AI picks on · Gemini %1$s</string>
+    <string name="surprise_me_ai_off">Add a free Gemini key for AI picks</string>
+    <string name="surprise_me_ai_dialog_title">Gemini picks</string>
+    <string name="surprise_me_ai_dialog_subtitle">Paste a free API key from aistudio.google.com. Gemini then suggests titles from this profile\'s watch history and library, alongside your recommendation addons. Only titles and years are sent.</string>
+    <string name="surprise_me_ai_dialog_placeholder">Gemini API key</string>
     <string name="night_mode_title">Night mode</string>
     <string name="night_mode_subtitle">Dims the screen for watching in the dark</string>
     <string name="night_mode_enable">Night mode</string>

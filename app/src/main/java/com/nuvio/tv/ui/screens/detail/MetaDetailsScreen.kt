@@ -439,6 +439,7 @@ fun MetaDetailsScreen(
     onNavigateToCastDetail: (personId: Int, personName: String, preferCrew: Boolean) -> Unit = { _, _, _ -> },
     onNavigateToTmdbEntityBrowse: (entityKind: String, entityId: Int, entityName: String, sourceType: String) -> Unit = { _, _, _, _ -> },
     onNavigateToDetail: (itemId: String, itemType: String, addonBaseUrl: String?) -> Unit = { _, _, _ -> },
+    onNavigateHome: () -> Unit = {},
     onPlayClick: (
         videoId: String,
         contentType: String,
@@ -1214,6 +1215,7 @@ fun MetaDetailsScreen(
                     onNavigateToCastDetail = onNavigateToCastDetail,
                     onNavigateToTmdbEntityBrowse = onNavigateToTmdbEntityBrowse,
                     onNavigateToDetail = onNavigateToDetail,
+                    onNavigateHome = onNavigateHome,
                     onPosterLongPress = { item -> viewModel.posterOptions.show(item, null) }
                 )
             }
@@ -1437,6 +1439,7 @@ private fun MetaDetailsContent(
     onNavigateToCastDetail: (personId: Int, personName: String, preferCrew: Boolean) -> Unit = { _, _, _ -> },
     onNavigateToTmdbEntityBrowse: (entityKind: String, entityId: Int, entityName: String, sourceType: String) -> Unit = { _, _, _, _ -> },
     onNavigateToDetail: (itemId: String, itemType: String, addonBaseUrl: String?) -> Unit = { _, _, _ -> },
+    onNavigateHome: () -> Unit = {},
     onPosterLongPress: (MetaPreview) -> Unit = {}
 ) {
     val playbackAvailability = LocalPlaybackAvailability.current
@@ -2218,6 +2221,14 @@ private fun MetaDetailsContent(
     val rollAgainState by rollAgainViewModel.state.collectAsStateWithLifecycle()
     val lastSurprisePickId by rollAgainViewModel.lastPickId.collectAsStateWithLifecycle()
     val showRollAgain = lastSurprisePickId != null && lastSurprisePickId == meta.id
+    val lastSurprisePick by rollAgainViewModel.lastPick.collectAsStateWithLifecycle()
+    val rollAgainContext = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(rollAgainState.message) {
+        rollAgainState.message?.let { message ->
+            android.widget.Toast.makeText(rollAgainContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(rollAgainState.navigateTo) {
         rollAgainState.navigateTo?.let { next ->
@@ -2836,6 +2847,14 @@ private fun MetaDetailsContent(
                         onRandomEpisodeLongPress = if (showManualPlayOption) randomEpisodeLongPress else null,
                         onRollAgainClick = if (showRollAgain) rollAgainViewModel::rollAgain else null,
                         isRollingAgain = rollAgainState.isRolling,
+                        onSurpriseDoneClick = if (showRollAgain) {
+                            {
+                                rollAgainViewModel.finish()
+                                onNavigateHome()
+                            }
+                        } else null,
+                        surprisePickedBy = lastSurprisePick?.takeIf { showRollAgain && it.item.id == meta.id }?.sourceName,
+                        surpriseReason = lastSurprisePick?.takeIf { showRollAgain && it.item.id == meta.id }?.reason,
                         playButtonFocusRequester = heroPlayFocusRequester,
                         onHeroActionFocused = {
                             if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {

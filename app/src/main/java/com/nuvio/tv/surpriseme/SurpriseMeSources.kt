@@ -9,15 +9,25 @@ import com.nuvio.tv.domain.model.ContentType
  * the repositories so it can be reasoned about (and tested) on its own.
  */
 
-/** A recommendation provider, in the order the owner asked to see them. */
-enum class SurpriseSource(val key: String, val label: String, val picksPerCycle: Int) {
+/**
+ * A recommendation provider, in rotation order. [addonBacked] sources come from an
+ * installed addon's catalogues; Gemini is the owner's own optional key instead.
+ */
+enum class SurpriseSource(
+    val key: String,
+    val label: String,
+    val picksPerCycle: Int,
+    val addonBacked: Boolean = true
+) {
+    GEMINI("gemini", "Gemini", 2, addonBacked = false),
     BINGE_CAT("bingecat", "BingeCat", 2),
     SIMKL("simkl", "Simkl", 2),
     TRAKT("trakt", "Trakt", 1)
 }
 
 /**
- * The rotation the owner asked for: two BingeCat, two Simkl, one Trakt, repeating.
+ * The rotation: two Gemini (when a key is set), two BingeCat, two Simkl, one Trakt,
+ * repeating.
  *
  * Built as an explicit repeating cycle rather than a weighted random draw, because "2 2 1"
  * is a promise about what the next five presses do. Random weighting would deliver those
@@ -49,7 +59,7 @@ fun sourceOf(addon: Addon): SurpriseSource? {
     val haystack = listOf(addon.id, addon.name, addon.displayName, addon.baseUrl)
         .joinToString(" ") { it.lowercase() }
     return SurpriseSource.entries.firstOrNull { source ->
-        haystack.contains(source.key)
+        source.addonBacked && haystack.contains(source.key)
     }
 }
 

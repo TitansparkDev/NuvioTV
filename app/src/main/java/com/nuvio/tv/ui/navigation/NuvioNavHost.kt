@@ -470,6 +470,16 @@ private fun PlaybackNavHost(
                         navController.popBackStack()
                     }
                 },
+                // Fork: "Done" on a rolled title skips back past every earlier roll.
+                onNavigateHome = {
+                    val popped = navController.popBackStack(Screen.Home.route, inclusive = false)
+                    if (!popped) {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(0)
+                            launchSingleTop = true
+                        }
+                    }
+                },
                 onNavigateToCastDetail = { personId, personName, preferCrew ->
                     childNav.navigate(Screen.CastDetail.createRoute(personId, personName, preferCrew))
                 },

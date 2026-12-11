@@ -25,7 +25,12 @@ import javax.inject.Singleton
 enum class SurpriseKind { SHOW, MOVIE }
 
 sealed interface RollResult {
-    data class Picked(val item: MetaPreview, val sourceName: String) : RollResult
+    data class Picked(
+        val item: MetaPreview,
+        val sourceName: String,
+        /** Why this was picked, when the source says (Gemini does; addon catalogues do not). */
+        val reason: String? = null
+    ) : RollResult
     data object NoSources : RollResult
     data object NothingLeft : RollResult
     data class Failed(val message: String) : RollResult
@@ -44,7 +49,8 @@ sealed interface RollResult {
 class SurpriseMeEngine @Inject constructor(
     private val addonRepository: AddonRepository,
     private val catalogRepository: CatalogRepository,
-    private val libraryRepository: LibraryRepository
+    private val libraryRepository: LibraryRepository,
+    private val gemini: GeminiRecommender
 ) {
     private val lock = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -59,6 +65,15 @@ class SurpriseMeEngine @Inject constructor(
      */
     private val alreadyOffered = mutableSetOf<String>()
 
+    /**
+     * Gemini answers in batches, so one request covers several presses. Picks wait here
+     * until their turn; a new sitting throws them away because they were for another kind.
+     */
+    private val geminiQueue = ArrayDeque<ReasonedPick>()
+
+    /** The last thing Gemini said went wrong, shown if no other source could answer. */
+    private var geminiError: String? = null
+
     private val _lastPickId = MutableStateFlow<String?>(null)
 
     /**
@@ -67,6 +82,11 @@ class SurpriseMeEngine @Inject constructor(
      * button to titles the owner actually arrived at by rolling.
      */
     val lastPickId: StateFlow<String?> = _lastPickId.asStateFlow()
+
+    private val _lastPick = MutableStateFlow<RollResult.Picked?>(null)
+
+    /** The whole last pick, so the detail page can say where it came from and why. */
+    val lastPick: StateFlow<RollResult.Picked?> = _lastPick.asStateFlow()
 
     /**
      * The pick for the NEXT press, worked out in the background while the owner is
@@ -83,14 +103,21 @@ class SurpriseMeEngine @Inject constructor(
     fun beginSession(kind: SurpriseKind, includeWatched: Boolean) {
         this.kind = kind
         this.includeWatched = includeWatched
-        alreadyOffered.clear()
         discardPreload()
-        _lastPickId.value = null
+        alreadyOffered.clear()
+        geminiQueue.clear()
+        geminiError = null
+        publish(null)
     }
 
     fun endSession() {
         discardPreload()
-        _lastPickId.value = null
+        publish(null)
+    }
+
+    private fun publish(pick: RollResult.Picked?) {
+        _lastPick.value = pick
+        _lastPickId.value = pick?.item?.id
     }
 
     private fun discardPreload() {
@@ -98,21 +125,27 @@ class SurpriseMeEngine @Inject constructor(
         preloadJob = null
         // A preloaded pick was already counted as offered; putting it back keeps it
         // eligible rather than silently burning a title the owner never saw.
-        preloaded?.let { alreadyOffered -= it.item.id }
+        preloaded?.let { pick ->
+            alreadyOffered -= pick.item.id
+            // A Gemini pick has already left its queue; put it back at the front.
+            if (pick.sourceName == SurpriseSource.GEMINI.label) {
+                geminiQueue.addFirst(ReasonedPick(pick.item, pick.reason.orEmpty()))
+            }
+        }
         preloaded = null
     }
 
     suspend fun roll(): RollResult {
         preloaded?.let { ready ->
             preloaded = null
-            _lastPickId.value = ready.item.id
+            publish(ready)
             schedulePreload()
             return ready
         }
 
         val outcome = lock.withLock { rollLocked() }
         if (outcome is RollResult.Picked) {
-            _lastPickId.value = outcome.item.id
+            publish(outcome)
             schedulePreload()
         }
         return outcome
@@ -156,20 +189,54 @@ class SurpriseMeEngine @Inject constructor(
             }
             .groupBy({ it.first }, { it.second })
 
-        if (bySource.isEmpty()) return RollResult.NoSources
+        val order = buildSet {
+            if (gemini.isEnabled()) add(SurpriseSource.GEMINI)
+            addAll(bySource.keys)
+        }
+        if (order.isEmpty()) return RollResult.NoSources
 
         // Walk the rotation from where the sitting left off. If whoever's turn it is has
         // nothing usable left, fall through rather than wasting the press.
-        val order = bySource.keys
         repeat(order.size) { attempt ->
             val source = sourceForPress(pressIndex + attempt, order) ?: return RollResult.NoSources
+            if (source == SurpriseSource.GEMINI) {
+                nextGeminiPick()?.let { return it }
+                return@repeat
+            }
             val candidates = collectCandidates(bySource[source].orEmpty(), contentType)
             val filtered = filterCandidates(candidates)
             if (filtered.isNotEmpty()) {
                 return RollResult.Picked(filtered.random(), source.label)
             }
         }
+        geminiError?.let { message ->
+            if (bySource.isEmpty()) return RollResult.Failed(message)
+        }
         return RollResult.NothingLeft
+    }
+
+    /**
+     * The next unused Gemini pick, asking for a new batch when the last one has run out.
+     * A failure is remembered rather than thrown, so the press falls through to the
+     * addon sources instead of erroring while they could still answer.
+     */
+    private suspend fun nextGeminiPick(): RollResult.Picked? {
+        repeat(2) { round ->
+            while (geminiQueue.isNotEmpty()) {
+                val next = geminiQueue.removeFirst()
+                if (filterCandidates(listOf(next.item)).isNotEmpty()) {
+                    return RollResult.Picked(next.item, SurpriseSource.GEMINI.label, next.reason.ifBlank { null })
+                }
+            }
+            if (round == 1) return null
+            val batch = runCatching { gemini.recommend(kind, includeWatched, alreadyOffered.toSet()) }
+                .onFailure { geminiError = it.message ?: "Gemini is not answering." }
+                .getOrNull()
+                ?: return null
+            geminiError = null
+            geminiQueue.addAll(batch.shuffled())
+        }
+        return null
     }
 
     /** A handful of posters for the picker's cover art, drawn from the owner's own catalogues. */

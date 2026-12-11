@@ -489,6 +489,7 @@ app/src/main/java/com/nuvio/tv/data/local/ServerConfigurationStore.kt
 app/src/main/java/com/nuvio/tv/data/local/StartupSyncPreferences.kt
 app/src/main/java/com/nuvio/tv/data/local/StreamBadgeSettingsDataStore.kt
 app/src/main/java/com/nuvio/tv/data/local/StreamLinkCacheDataStore.kt
+app/src/main/java/com/nuvio/tv/data/local/SurpriseMeSettingsDataStore.kt
 app/src/main/java/com/nuvio/tv/data/local/ThemeDataStore.kt
 app/src/main/java/com/nuvio/tv/data/local/TmdbSettingsDataStore.kt
 app/src/main/java/com/nuvio/tv/data/local/TrackPreferenceDataStore.kt
@@ -791,6 +792,7 @@ app/src/main/java/com/nuvio/tv/nightmode/NightModeOverlay.kt
 app/src/main/java/com/nuvio/tv/nightmode/NightModePlayerOverlay.kt
 app/src/main/java/com/nuvio/tv/nightmode/NightModeViewModel.kt
 app/src/main/java/com/nuvio/tv/shuffleplay/ShufflePlaySession.kt
+app/src/main/java/com/nuvio/tv/surpriseme/GeminiRecommender.kt
 app/src/main/java/com/nuvio/tv/surpriseme/SurpriseMeEngine.kt
 app/src/main/java/com/nuvio/tv/surpriseme/SurpriseMeScreen.kt
 app/src/main/java/com/nuvio/tv/surpriseme/SurpriseMeSources.kt
@@ -2016,6 +2018,7 @@ app/src/test/java/com/nuvio/tv/domain/model/ThemeAccessTest.kt
 app/src/test/java/com/nuvio/tv/domain/model/TrackingAttributionTest.kt
 app/src/test/java/com/nuvio/tv/domain/model/WatchProgressTest.kt
 app/src/test/java/com/nuvio/tv/domain/model/WatchedAsOneItemTest.kt
+app/src/test/java/com/nuvio/tv/surpriseme/GeminiRecommenderTest.kt
 app/src/test/java/com/nuvio/tv/ui/components/ContinueWatchingImageModelTest.kt
 app/src/test/java/com/nuvio/tv/ui/components/FocusMarqueeTextTest.kt
 app/src/test/java/com/nuvio/tv/ui/components/FocusScrollingTextTest.kt
