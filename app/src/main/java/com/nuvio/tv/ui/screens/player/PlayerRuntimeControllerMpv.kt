@@ -33,6 +33,7 @@ internal fun PlayerRuntimeController.attachMpvView(view: NuvioMpvSurfaceView?) {
         val effectiveHeaders = PlayerPlaybackNetworking.resolvePlaybackHeadersForUrl(currentStreamUrl, currentHeaders)
         currentHeaders = effectiveHeaders
         mpvLastRequestedStartPositionMs = 0L
+        mpvLastRequestedStartPercent = null
         view.setMedia(currentStreamUrl, effectiveHeaders)
         view.setPlaybackSpeed(_uiState.value.playbackSpeed)
         view.applyAudioAmplificationDb(_uiState.value.audioAmplificationDb)
@@ -149,8 +150,12 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
         PlaybackStartTrace.mark(StartPhase.PLAYER_PREPARE)
         val effectiveHeaders = PlayerPlaybackNetworking.resolvePlaybackHeadersForUrl(url, headers)
         currentHeaders = effectiveHeaders
+        val initialResumePercent = pendingResumeProgress
+            ?.takeIf { initialResumePosition <= 0L && it.isPercentOnlyResume() }
+            ?.progressPercent
         mpvLastRequestedStartPositionMs = initialResumePosition.coerceAtLeast(0L)
-        view.setMedia(url, effectiveHeaders, initialResumePosition)
+        mpvLastRequestedStartPercent = initialResumePercent
+        view.setMedia(url, effectiveHeaders, initialResumePosition, initialResumePercent)
         playbackAnalyticsDiagnostics.recordRawEventLine(
             "PLAYER_INIT: engine=MPV host=${url.safeMpvTraceHost()} " +
                 "playbackSpeed=${_uiState.value.playbackSpeed} resumePositionMs=$initialResumePosition"
@@ -569,6 +574,12 @@ internal fun PlayerRuntimeController.applyPendingMpvSeekIfNeeded(
     if (queuedPosition <= 0L && savedResume == null) {
         _uiState.update { it.copy(pendingSeekPosition = null) }
         pendingResumeProgress = null
+        return
+    }
+
+    if (savedResume != null && mpvLastRequestedStartPercent != null &&
+        savedResume.isPercentOnlyResume() && !hasRenderedFirstFrame
+    ) {
         return
     }
 
