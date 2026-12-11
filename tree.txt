@@ -1688,7 +1688,6 @@ app/src/test/java/com/nuvio/tv/core/debrid/StreamBadgeRulesTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/StreamTextSizeParserTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxDirectDebridResolverTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxFileSelectorTest.kt
-app/src/test/java/com/nuvio/tv/core/debrid/TorboxInstantPreservationTest.kt
 app/src/test/java/com/nuvio/tv/core/debrid/TorboxTorrentIndexTest.kt
 app/src/test/java/com/nuvio/tv/core/deeplink/DeepLinkParserTest.kt
 app/src/test/java/com/nuvio/tv/core/diagnostics/PlaybackStartTraceTest.kt
@@ -2321,10 +2320,8 @@ native/usenet/scripts/check_prebuilts.py
 native/usenet/scripts/fetch_prebuilts.py
 org/libtorrent4j/swig/byte_vector.class
 preservation/FAST-PLAYBACK-REVIEW.md
-preservation/TORBOX-INSTANT.md
 release_test_cases.csv
 scripts/check-playback-wiring.sh
-scripts/check-torbox-instant.sh
 scripts/generate-release-notes.sh
 scripts/generate_release_notes.py
 scripts/perf_baseline.sh
