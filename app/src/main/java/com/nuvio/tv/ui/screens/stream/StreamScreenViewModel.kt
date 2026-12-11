@@ -50,6 +50,7 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.enabledAddons
+import com.nuvio.tv.domain.model.flattenInSearchOrder
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.MetaRepository
 import com.nuvio.tv.domain.repository.StreamRepository
@@ -283,12 +284,12 @@ class StreamScreenViewModel @Inject constructor(
                                 }
                             )
                         }
-                        val updatedAllStreams = updatedAddonStreams.flatMap { it.streams }
+                        val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
                         val currentFilter = state.selectedAddonFilter
                         val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
                             updatedAllStreams
                         } else {
-                            updatedAllStreams.filter { it.addonName == currentFilter }
+                            updatedAllStreams.filter { it.addonGroupName == currentFilter }
                         })
                         streamFilterFullList = fullFiltered
                         val pageEnd = state.filteredStreams.size
@@ -652,7 +653,7 @@ class StreamScreenViewModel @Inject constructor(
                     }
                 }
 
-                val allStreams = mergedAddonStreams.flatMap { it.streams }
+                val allStreams = mergedAddonStreams.flattenInSearchOrder()
                 // Results-page only: no extra search, delay, or request from details.
                 prefetchTopUsenet(allStreams)
                 val availableAddons = mergedAddonStreams.map { it.addonName }
@@ -747,11 +748,11 @@ class StreamScreenViewModel @Inject constructor(
                     )
                 }
 
-                val currentFilter = _uiState.value.selectedAddonFilter
+                val currentFilter = _uiState.value.selectedAddonFilter?.takeIf { it in availableAddons }
                 val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
                     allStreams
                 } else {
-                    allStreams.filter { it.addonName == currentFilter }
+                    allStreams.filter { it.addonGroupName == currentFilter }
                 })
                 streamFilterFullList = fullFiltered
                 val currentPageSize = _uiState.value.filteredStreams.size
@@ -768,6 +769,7 @@ class StreamScreenViewModel @Inject constructor(
                         addonStreams = mergedAddonStreams,
                         allStreams = allStreams,
                         filteredStreams = paginatedStreams,
+                        selectedAddonFilter = currentFilter,
                         availableAddons = availableAddons,
                         sourceChips = mergeSourceChipStatuses(
                             existing = _uiState.value.sourceChips,
@@ -846,14 +848,35 @@ class StreamScreenViewModel @Inject constructor(
                         playerSettings = playerSettings,
                         installedAddonNames = installedAddonOrder.toSet()
                     ) { original, prepared ->
-                        updateUiStateIfChanged { current ->
-                            if (current.videoId != videoId) return@updateUiStateIfChanged current
-                            val updatedGroups = directDebridStreamPreparer.replacePreparedStream(current.addonStreams, original, prepared)
-                            if (updatedGroups == current.addonStreams) current else {
-                                val all = updatedGroups.flatMap { it.streams }
-                                val full = groupStreamsByProvider(if (current.selectedAddonFilter == null) all else all.filter { it.addonName == current.selectedAddonFilter })
-                                streamFilterFullList = full
-                                current.copy(addonStreams = updatedGroups, allStreams = all, filteredStreams = full.take(current.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE)))
+                        updateUiStateIfChanged { state ->
+                            if (state.videoId != videoId) return@updateUiStateIfChanged state
+                            val updatedGroups = directDebridStreamPreparer.replacePreparedStream(
+                                groups = state.addonStreams,
+                                original = original,
+                                prepared = prepared
+                            )
+                            if (updatedGroups == state.addonStreams) {
+                                state
+                            } else {
+                                val updatedAllStreams = updatedGroups.flatMap { addonStreams ->
+                                    addonStreams.streams
+                                }
+                                val currentFilter = state.selectedAddonFilter
+                                val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
+                                    updatedAllStreams
+                                } else {
+                                    updatedAllStreams.filter { it.addonGroupName == currentFilter }
+                                })
+                                streamFilterFullList = fullFiltered
+                                val pageEnd = state.filteredStreams.size
+                                    .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
+                                    .coerceAtMost(fullFiltered.size)
+                                state.copy(
+                                    addonStreams = updatedGroups,
+                                    allStreams = updatedAllStreams,
+                                    filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
+                                        else fullFiltered.subList(0, pageEnd)
+                                )
                             }
                         }
                     }
@@ -965,7 +988,7 @@ class StreamScreenViewModel @Inject constructor(
                                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                                     result.data, sourceOrder, preferredServerNames
                                 )
-                                val allStreams = orderedStreams.flatMap { it.streams }
+                                val allStreams = orderedStreams.flattenInSearchOrder()
                                 val earlyMatch = StreamAutoPlaySelector.selectAutoPlayStream(
                                     streams = allStreams,
                                     mode = playerSettings.streamAutoPlayMode,
@@ -1272,7 +1295,6 @@ class StreamScreenViewModel @Inject constructor(
         existing: List<SourceChipItem>,
         succeededNames: List<String>
     ): List<SourceChipItem> {
-        if (succeededNames.isEmpty()) return existing
         if (existing.isEmpty()) {
             return succeededNames.distinct().map { name ->
                 SourceChipItem(name = name, status = SourceChipStatus.SUCCESS)
@@ -1280,9 +1302,9 @@ class StreamScreenViewModel @Inject constructor(
         }
 
         val successSet = succeededNames.toSet()
-        val updated = existing.map { chip ->
-            if (chip.name in successSet) chip.copy(status = SourceChipStatus.SUCCESS) else chip
-        }.toMutableList()
+        val updated = existing.filter { it.status != SourceChipStatus.SUCCESS || it.name in successSet }
+            .map { chip -> if (chip.name in successSet) chip.copy(status = SourceChipStatus.SUCCESS) else chip }
+            .toMutableList()
 
         val knownNames = updated.map { it.name }.toSet()
         succeededNames.forEach { name ->
@@ -1427,8 +1449,8 @@ class StreamScreenViewModel @Inject constructor(
             val groups = com.nuvio.tv.core.usenet.BuiltInUsenetService.arrangeOutcomes(state.addonStreams, unplayable::contains,
                 unplayable::played, availableFirst, unplayable::sibling)
             if (groups == state.addonStreams) return@updateUiStateIfChanged state
-            val allStreams = groups.flatMap { it.streams }
-            val fullFiltered = state.selectedAddonFilter?.let { filter -> allStreams.filter { it.addonName == filter } } ?: allStreams
+            val allStreams = groups.flattenInSearchOrder()
+            val fullFiltered = state.selectedAddonFilter?.let { filter -> allStreams.filter { it.addonGroupName == filter } } ?: allStreams
             streamFilterFullList = fullFiltered
             val pageEnd = state.filteredStreams.size.coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
                 .coerceAtMost(fullFiltered.size)
@@ -1446,7 +1468,7 @@ class StreamScreenViewModel @Inject constructor(
             val fullFiltered = groupStreamsByProvider(if (addonName == null) {
                 state.allStreams
             } else {
-                state.allStreams.filter { it.addonName == addonName }
+                state.allStreams.filter { it.addonGroupName == addonName }
             })
             streamFilterFullList = fullFiltered
             val paginatedStreams = if (fullFiltered.size > STREAM_FILTER_PAGE_SIZE) {
@@ -2128,7 +2150,7 @@ class StreamScreenViewModel @Inject constructor(
     /** Only built-in releases: their providers are rebuilt from today's settings when reused. */
     private fun saveUsenetLastLink(stream: Stream) {
         val nzbUrl = stream.nzbUrl ?: return
-        if (stream.addonName != com.nuvio.tv.core.usenet.BuiltInUsenetService.GROUP_NAME) return
+        if (stream.builtInUsenetRank == null) return
         LastLinkSaves.launch save@{
             // The link cache is not encrypted: the link is kept without its indexer's API key.
             // Without the sources to find the key in it, the link is not kept at all.
@@ -2576,7 +2598,10 @@ class StreamScreenViewModel @Inject constructor(
                     )
                 }
                 // Download subtitle files to local cache and convert to content:// URIs
-                subtitleFileCache.cacheSubtitles(inputs)
+                subtitleFileCache.cacheSubtitles(
+                    inputs,
+                    episode?.let { com.nuvio.tv.core.player.SubtitleEpisode(season = season, episode = it) },
+                )
             }
         } catch (cancellation: CancellationException) {
             throw cancellation

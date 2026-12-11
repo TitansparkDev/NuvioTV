@@ -107,6 +107,8 @@ class StreamRepositoryImpl @Inject constructor(
         class Results(val group: AddonStreams) : SearchEvent
         class JobFinished(val source: String, val jobId: String) : SearchEvent
         class DeadlinePassed(val source: String) : SearchEvent
+        /** Built-in Usenet answers with a complete snapshot of its groups each time. */
+        class UsenetSnapshot(val groups: List<AddonStreams>) : SearchEvent
     }
 
     private data class SourceJob(val source: String, val id: String)
@@ -166,7 +168,8 @@ class StreamRepositoryImpl @Inject constructor(
                     serverSources = if (continuePluginOnly) {
                         emptyList()
                     } else {
-                        serverStreams.sources(type, videoId, season, episode, forceRefresh)
+                        serverStreams.sources(type, videoId, season, episode, forceRefresh,
+                            sourceConfiguration.debridSettings)
                     },
                     priorityBingeGroup = priorityBingeGroup,
                     preferredPluginOnly = preferredPluginOnly,
@@ -316,14 +319,16 @@ class StreamRepositoryImpl @Inject constructor(
                 }
             }
 
+            val usenetAddonName = usenetSources.customAddonName.ifBlank { BuiltInUsenetService.GROUP_NAME }
             val attemptedAddonNames = streamAddons.map { it.displayName } + serverSources.map { it.name } +
-                if (usenetSources.ready) listOf(BuiltInUsenetService.GROUP_NAME) else emptyList()
+                if (usenetSources.ready) listOf(usenetAddonName) else emptyList()
             val attemptedFailures = java.util.Collections.synchronizedList(
                 mutableListOf<StreamAttemptFailure>()
             )
 
             // Accumulate results as they arrive
             val accumulatedResults = mutableListOf<AddonStreams>()
+            var usenetResults = emptyList<AddonStreams>()
 
             // Progress lists the sources as autoplay will rank their streams. Sources outside
             // the installed order keep their arrival order, so unanswered ones follow answered ones.
@@ -337,6 +342,7 @@ class StreamRepositoryImpl @Inject constructor(
             val preferredNames = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.name }
             fun rankedSources(): List<String> {
                 val answered = accumulatedResults.mapTo(mutableSetOf()) { it.addonName }
+                if (usenetResults.isNotEmpty()) answered += usenetJob.source
                 val waiting = requestedNames.filterNot { it in answered }
                     .map { AddonStreams(addonName = it, addonLogo = null, streams = emptyList()) }
                 return StreamAutoPlaySelector
@@ -366,14 +372,15 @@ class StreamRepositoryImpl @Inject constructor(
                 launch {
                     try {
                         if (!usenetSources.ready) return@launch
-                        builtInUsenetService.search(usenetSources, type, videoId, season, episode, contentId).collect { result ->
-                            result.group?.let {
-                                resultChannel.send(SearchEvent.Results(it))
+                        builtInUsenetService.search(usenetSources, type, videoId, season, episode, contentId,
+                            debridSettings).collect { result ->
+                            result.groups?.let {
+                                resultChannel.send(SearchEvent.UsenetSnapshot(it))
                                 // The first listed releases are this source's answer.
                                 finished(usenetJob)
                             }
                             result.failure?.let {
-                                attemptedFailures += StreamAttemptFailure(BuiltInUsenetService.GROUP_NAME,
+                                attemptedFailures += StreamAttemptFailure(usenetAddonName,
                                     StreamFailureKind.REQUEST_FAILED, it)
                             }
                         }
@@ -381,7 +388,7 @@ class StreamRepositoryImpl @Inject constructor(
                         // Like addon jobs: a failure here must not cancel the sibling searches.
                         if (e is CancellationException) throw e
                         Log.e(TAG, "Built-in Usenet search failed: ${e.javaClass.simpleName}")
-                        attemptedFailures += StreamAttemptFailure(BuiltInUsenetService.GROUP_NAME,
+                        attemptedFailures += StreamAttemptFailure(usenetAddonName,
                             StreamFailureKind.REQUEST_FAILED,
                             context.getString(com.nuvio.tv.R.string.stream_error_detail_addon_request_failed))
                     } finally {
@@ -565,6 +572,16 @@ class StreamRepositoryImpl @Inject constructor(
                     }
                 }
 
+                fun presentedSnapshot(): List<AddonStreams> {
+                    if (usenetResults.isEmpty()) return accumulatedResults.toList()
+                    val groups = accumulatedResults.associateByTo(linkedMapOf()) { it.addonName }
+                    usenetResults.forEach { group ->
+                        val existing = groups[group.addonName]
+                        groups[group.addonName] = existing?.copy(streams = existing.streams + group.streams) ?: group
+                    }
+                    return groups.values.toList()
+                }
+
                 // One consumer owns accumulatedResults and handles source arrivals and
                 // check completions together, so completed checks immediately free slots.
                 var sourcesDone = false
@@ -575,12 +592,19 @@ class StreamRepositoryImpl @Inject constructor(
                                 null -> sourcesDone = true
                                 is SearchEvent.JobFinished -> progress.jobFinished(event.source, event.jobId)
                                 is SearchEvent.DeadlinePassed -> progress.finish(listOf(event.source))
+                                is SearchEvent.UsenetSnapshot -> {
+                                    // Each update replaces the entire snapshot: sorting, deduplication or the
+                                    // result limit can remove releases from a previously emitted group.
+                                    usenetResults = event.groups
+                                    progress.reorder(rankedSources())
+                                    emit(NetworkResult.Success(presentedSnapshot()))
+                                }
                                 is SearchEvent.Results -> {
                                     val result = event.group
                                     val checkingResult = localDebridAvailabilityService.markChecking(listOf(result)).firstOrNull() ?: result
                                     mergePresentedResult(accumulatedResults, checkingResult, debridSettings)
                                     progress.reorder(rankedSources())
-                                    emit(NetworkResult.Success(accumulatedResults.toList()))
+                                    emit(NetworkResult.Success(presentedSnapshot()))
                                     if (activeChecks < 2) {
                                         scheduleAvailabilityCheck(checkingResult)
                                     } else {
@@ -594,7 +618,7 @@ class StreamRepositoryImpl @Inject constructor(
                         if (activeChecks > 0) availabilityResults.onReceive { checked ->
                             activeChecks--
                             mergePresentedResult(accumulatedResults, checked, debridSettings)
-                            emit(NetworkResult.Success(accumulatedResults.toList()))
+                            emit(NetworkResult.Success(presentedSnapshot()))
                             if (pendingChecks.isNotEmpty()) {
                                 val next = pendingChecks.entries.first()
                                 pendingChecks.remove(next.key)
@@ -609,7 +633,7 @@ class StreamRepositoryImpl @Inject constructor(
             }
 
             // Emit final result (even if empty)
-            if (accumulatedResults.isEmpty()) {
+            if (accumulatedResults.isEmpty() && usenetResults.isEmpty()) {
                 val errorMessage = buildAggregateFailureMessage(
                     type = type,
                     id = videoId,
@@ -713,7 +737,7 @@ class StreamRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun mergePresentedResult(
+    private fun mergePresentedResult(
         accumulatedResults: MutableList<AddonStreams>,
         result: AddonStreams,
         debridSettings: DebridSettings

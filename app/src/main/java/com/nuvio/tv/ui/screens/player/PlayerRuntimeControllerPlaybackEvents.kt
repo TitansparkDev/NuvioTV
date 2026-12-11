@@ -9,6 +9,9 @@ import androidx.media3.exoplayer.SeekParameters
 import com.nuvio.tv.R
 import com.nuvio.tv.core.diagnostics.PlaybackStartTrace
 import com.nuvio.tv.core.diagnostics.StartPhase
+import com.nuvio.tv.core.player.DolbyVisionConversionStats
+import com.nuvio.tv.core.player.DolbyVisionMetadataFormatter
+import com.nuvio.tv.core.player.DoviBridge
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
 import com.nuvio.tv.core.tracking.TRACKING_COMPLETION_BAR_PERCENT
 import com.nuvio.tv.core.tracking.TRACKING_SCROBBLE_DIAGNOSTIC_TAG
@@ -438,6 +441,10 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                 if (view != null) {
                     val failure = view.consumePlaybackFailure()
                     if (failure != null && streamFallbackSession?.ownsPlayback(currentStreamUrl) == true) {
+                        if (tryMpvFallbackUserAgentRetry()) {
+                            delay(150L)
+                            continue
+                        }
                         if (!maybeAutoSwitchInternalPlayerOnStartupError(failure, allowEngineFailover = true) &&
                             !tryNextStream(failure)
                         ) {
@@ -464,6 +471,9 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                                 hasRenderedFirstFrame = true
                                 noteSourceRecovered()
                                 PlaybackStartTrace.mark(StartPhase.FIRST_FRAME)
+                                if (mpvFallbackUserAgentRetried) {
+                                    PlayerPlaybackNetworking.rememberFallbackUserAgentHost(currentStreamUrl)
+                                }
                                 markMpvChaptersStale()
                                 recordPlayedRelease()
                                 resetMpvStartupWatchdog()
@@ -532,6 +542,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                             playbackEnded = naturalEnded
                         )
                     }
+                    if (playingForWatchClock) tryShowParentalGuide()
                     // libmpv has no Media3 listener callbacks. Keep Android's active media
                     // session in sync with the state sampled by this existing progress tick.
                     refreshMpvMediaSession()
@@ -1729,6 +1740,9 @@ fun PlayerRuntimeController.hideControls() {
     _uiState.update { it.copy(showControls = false, showSeekOverlay = false, showMoreDialog = false) }
 }
 
+internal fun Player.isBufferingWithPlayIntent(): Boolean =
+    playbackState == Player.STATE_BUFFERING && playWhenReady
+
 fun PlayerRuntimeController.onEvent(
     event: PlayerEvent,
     showPlaybackControls: Boolean = true,
@@ -1737,14 +1751,24 @@ fun PlayerRuntimeController.onEvent(
         onUserInteraction()
     }
     when (event) {
-        PlayerEvent.OnPlayPause -> {
-            if (isPartyControlLocked) {
+        PlayerEvent.OnPlayPause, is PlayerEvent.OnSetPlaybackPaused -> {
+            val partyControlsLocked = isPartyControlLocked
+            val usingMpv = isUsingMpvEngine()
+            val player = _exoPlayer
+            val bufferingWithPlayIntent = player?.isBufferingWithPlayIntent() == true
+            val canPause = when {
+                partyControlsLocked -> hasActivePlayIntent()
+                usingMpv -> isPlaybackCurrentlyPlaying()
+                else -> player?.isPlaying == true || bufferingWithPlayIntent
+            }
+            if (event is PlayerEvent.OnSetPlaybackPaused && event.paused != canPause) return
+
+            if (partyControlsLocked) {
                 toggleOwnPlayback()
                 return
             }
-            if (isUsingMpvEngine()) {
-                val playing = isPlaybackCurrentlyPlaying()
-                if (playing) {
+            if (usingMpv) {
+                if (canPause) {
                     userPausedManually = true
                     setPlaybackPaused(true)
                     stopProgressUpdates()
@@ -1762,20 +1786,22 @@ fun PlayerRuntimeController.onEvent(
                     scheduleHideControls()
                     emitScrobbleStart()
                 }
-                publishPartyPlayback(paused = playing)
-            } else {
-                _exoPlayer?.let { player ->
-                    if (player.isPlaying) {
-                        userPausedManually = true
-                        player.pause()
-                        schedulePauseOverlay()
-                    } else {
-                        userPausedManually = false
-                        cancelPauseOverlay()
-                        player.play()
+                publishPartyPlayback(paused = canPause)
+            } else if (player != null) {
+                if (canPause) {
+                    userPausedManually = true
+                    player.pause()
+                    if (bufferingWithPlayIntent && hasRenderedFirstFrame) {
+                        emitPauseScrobbleForCurrentProgress()
+                        saveWatchProgress()
                     }
-                    publishPartyPlayback(paused = !player.playWhenReady)
+                    schedulePauseOverlay()
+                } else {
+                    userPausedManually = false
+                    cancelPauseOverlay()
+                    player.play()
                 }
+                publishPartyPlayback(paused = !player.playWhenReady)
             }
             if (showPlaybackControls) showControlsTemporarily()
         }
@@ -1953,18 +1979,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-subtitle-internal",
                 message = "index=${event.index}"
             )
-            autoSubtitleSelected = true
-            pendingAddonSubtitleLanguage = null
-            pendingAddonSubtitleTrackId = null
-            pendingAudioSelectionAfterSubtitleRefresh = null
-            resetSubtitleAutoSyncState()
-            cancelAutomaticSubtitleSync() // AutoSync hook
-            if (_uiState.value.serverSubtitleTracks.isNotEmpty()) {
-                selectServerSubtitle(event.index)
-            } else {
-                rememberInternalSubtitleSelection(event.index)
-                selectSubtitleTrack(event.index)
-            }
+            selectInternalSubtitleByUser(event.index)
             _uiState.update {
                 it.copy(
                     showSubtitleOverlay = true,
@@ -1981,15 +1996,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-disable-subtitles",
                 message = "selectedSubtitleIndex=${_uiState.value.selectedSubtitleTrackIndex}"
             )
-            autoSubtitleSelected = true
-            pendingAddonSubtitleLanguage = null
-            pendingAddonSubtitleTrackId = null
-            pendingAudioSelectionAfterSubtitleRefresh = null
-            resetSubtitleAutoSyncState()
-            cancelAutomaticSubtitleSync() // AutoSync hook
-            rememberSubtitleDisabled()
-            disableSubtitles()
-            if (hasBurnedInServerSubtitle) clearServerSubtitle()
+            disableSubtitlesByUser()
             _uiState.update {
                 it.copy(
                     showSubtitleOverlay = true,
@@ -2007,11 +2014,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-subtitle-addon",
                 message = "addonId=${event.subtitle.id} addonLang=${event.subtitle.lang} addonName=${event.subtitle.addonName}"
             )
-            autoSubtitleSelected = true
-            rememberAddonSubtitleSelection(event.subtitle)
-            selectAddonSubtitle(event.subtitle)
-            if (hasBurnedInServerSubtitle) clearServerSubtitle()
-            runSelectedAutomaticSubtitleSync(event.subtitle) // AutoSync hook
+            selectAddonSubtitleByUser(event.subtitle)
             _uiState.update {
                 it.copy(
                     showSubtitleOverlay = true,
@@ -2080,9 +2083,14 @@ fun PlayerRuntimeController.onEvent(
                 )
             }
         }
+        PlayerEvent.OnToggleSubtitles -> toggleSubtitlesFromControls()
+        PlayerEvent.OnOpenSubtitleSyncPanel -> openSubtitleSyncPanel()
+        PlayerEvent.OnDismissSubtitleSyncPanel -> _uiState.update { it.copy(subtitleSyncPanel = null) }
+        is PlayerEvent.OnApplySubtitleSyncAction -> applySubtitleSyncAction(event.action)
         PlayerEvent.OnShowSubtitleOverlay -> {
             _uiState.update {
                 it.copy(
+                    subtitleSyncPanel = null,
                     showSubtitleOverlay = true,
                     showAudioOverlay = false,
                     showSubtitleStylePanel = false,
@@ -2243,6 +2251,7 @@ fun PlayerRuntimeController.onEvent(
                 it.copy(
                     showAudioOverlay = false,
                     showSubtitleOverlay = false,
+                    subtitleSyncPanel = null,
                     showSubtitleStylePanel = false,
                     showSubtitleTimingDialog = false,
                     showSpeedDialog = false,
@@ -2508,6 +2517,22 @@ fun PlayerRuntimeController.onEvent(
             )
             switchToInternalPlayerEngine(InternalPlayerEngine.MVP_PLAYER, reason = "user-error-dialog-switch-to-mpv")
         }
+        PlayerEvent.OnPlayWithoutAudio -> {
+            _uiState.update {
+                it.copy(
+                    canPlayWithoutAudio = false,
+                    error = null,
+                    isBuffering = true,
+                    showLoadingOverlay = true,
+                    showPauseOverlay = false
+                )
+            }
+            pendingAudioPcmFallbackRebuild = true
+            audioDisabledForcedStreamUrls.add(currentStreamUrl)
+            retryCurrentStreamWithAudioDisabled(
+                _exoPlayer?.currentPosition ?: _playbackTimeline.value.currentPosition
+            )
+        }
         PlayerEvent.OnShowStreamInfo -> {
             val info = buildStreamInfoData()
             _uiState.update {
@@ -2554,6 +2579,27 @@ internal fun PlayerRuntimeController.buildStreamInfoData(): StreamInfoData {
     val videoCodec = activeVideoFormat?.let { format ->
         CustomDefaultTrackNameProvider.resolveCodecName(format.sampleMimeType, format.codecs)
     } ?: currentVideoCodec
+    val videoDolbyVisionInfo = if (currentInternalPlayerEngine == InternalPlayerEngine.EXOPLAYER) {
+        val effectiveMime = activeVideoFormat?.sampleMimeType ?: currentVideoTrackMimeType
+        val effectiveCodecs = activeVideoFormat?.codecs ?: currentVideoTrackCodecs
+        val effectiveColorTransfer =
+            activeVideoFormat?.colorInfo?.colorTransfer ?: currentVideoTrackColorTransfer
+        DolbyVisionMetadataFormatter.formatStreamInfoLabel(
+            rpuMetadata = DolbyVisionConversionStats.getLastRpuMetadata(),
+            sourceProfile = DolbyVisionConversionStats.getLastSourceProfile(),
+            blSignalCompatibilityId = DolbyVisionConversionStats.getLastBlSignalCompatibilityId(),
+            activeVideoMimeType = effectiveMime,
+            activeVideoCodecs = effectiveCodecs,
+            colorTransfer = effectiveColorTransfer,
+            convertedToDv81 = DoviBridge.getConversionSuccessCount() > 0L ||
+                DolbyVisionConversionStats.getCodecStringRewriteCount() > 0L,
+            playingBaseLayerFallback = isMapDv7ToHevcActiveForCurrentPlayback,
+            conversionMode = DolbyVisionConversionStats.getLastSelectedConversionMode(),
+            activeVideoDecoderName = currentVideoDecoderName
+        )
+    } else {
+        null
+    }
 
     return StreamInfoData(
         addonName = currentAddonName,
@@ -2563,6 +2609,7 @@ internal fun PlayerRuntimeController.buildStreamInfoData(): StreamInfoData {
         filename = currentFilename,
         fileSize = currentVideoSize,
         videoCodec = videoCodec,
+        videoDolbyVisionInfo = videoDolbyVisionInfo,
         videoWidth = videoWidth,
         videoHeight = videoHeight,
         videoFrameRate = state.detectedFrameRate.takeIf { it > 0f },
