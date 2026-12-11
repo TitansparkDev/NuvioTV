@@ -8,7 +8,7 @@ import org.junit.Test
 
 class DebridProvidersTest {
     @Test
-    fun `configured services only include visible providers`() {
+    fun `configured services include every connected account`() {
         val settings = DebridSettings(
             enabled = true,
             torboxApiKey = "tb",
@@ -17,8 +17,26 @@ class DebridProvidersTest {
 
         val services = DebridProviders.configuredServices(settings)
 
-        assertEquals(listOf(DebridProviders.Torbox), services.map { it.provider })
+        assertEquals(listOf(DebridProviders.Torbox, DebridProviders.RealDebrid), services.map { it.provider })
         assertTrue(DebridProviders.isVisible(DebridProviders.TORBOX_ID))
-        assertFalse(DebridProviders.isVisible(DebridProviders.REAL_DEBRID_ID))
+        assertTrue(DebridProviders.isVisible(DebridProviders.REAL_DEBRID_ID))
+    }
+
+    @Test
+    fun `local torrent accounts start with the preferred one`() {
+        val settings = DebridSettings(
+            enabled = true,
+            torboxApiKey = "tb",
+            realDebridApiKey = "rd",
+            preferredResolverProviderId = DebridProviders.REAL_DEBRID_ID
+        )
+
+        val services = DebridProviders.localTorrentServices(settings)
+
+        assertEquals(
+            listOf(DebridProviders.REAL_DEBRID_ID, DebridProviders.TORBOX_ID),
+            services.map { it.provider.id }
+        )
+        assertFalse(DebridProviders.isVisible("alldebrid"))
     }
 }

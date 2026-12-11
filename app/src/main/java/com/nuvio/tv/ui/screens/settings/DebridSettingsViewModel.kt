@@ -10,6 +10,8 @@ import com.nuvio.tv.core.debrid.DebridDeviceAuthorization
 import com.nuvio.tv.core.debrid.DebridDeviceAuthorizationTokenResult
 import com.nuvio.tv.core.debrid.DebridProviderCapability
 import com.nuvio.tv.core.debrid.DebridProviders
+import com.nuvio.tv.core.debrid.RealDebridAuth
+import com.nuvio.tv.core.debrid.RealDebridDeviceCredential
 import com.nuvio.tv.core.debrid.supports
 import com.nuvio.tv.core.qr.QrCodeGenerator
 import com.nuvio.tv.core.server.DebridFormatterConfigServer
@@ -22,6 +24,7 @@ import com.nuvio.tv.data.remote.dto.TorboxDeviceTokenDto
 import com.nuvio.tv.data.remote.dto.TorboxDeviceTokenRequestDto
 import com.nuvio.tv.data.remote.dto.TorboxEnvelopeDto
 import com.nuvio.tv.data.remote.api.PremiumizeApi
+import com.nuvio.tv.data.remote.api.RealDebridApi
 import com.nuvio.tv.data.remote.api.TorboxApi
 import com.nuvio.tv.domain.model.DEBRID_PREPARE_INSTANT_PLAYBACK_DEFAULT_LIMIT
 import com.nuvio.tv.domain.model.DebridSettings
@@ -48,7 +51,9 @@ class DebridSettingsViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val dataStore: DebridSettingsDataStore,
     private val torboxApi: TorboxApi,
-    private val premiumizeApi: PremiumizeApi
+    private val premiumizeApi: PremiumizeApi,
+    private val realDebridApi: RealDebridApi,
+    private val realDebridAuth: RealDebridAuth
 ) : ViewModel() {
     private var formatterServer: DebridFormatterConfigServer? = null
     private val logoBytes: ByteArray? by lazy { context.readAppLogoBytes() }
@@ -238,6 +243,12 @@ class DebridSettingsViewModel @Inject constructor(
                     response.errorBody()?.close()
                     response.isSuccessful && !response.body()?.status.equals("error", ignoreCase = true)
                 }
+                DebridProviders.REAL_DEBRID_ID -> {
+                    val response = realDebridApi.getUser("Bearer $apiKey")
+                    response.body()?.close()
+                    response.errorBody()?.close()
+                    response.isSuccessful
+                }
                 else -> false
             }
         } catch (error: Exception) {
@@ -281,6 +292,22 @@ class DebridSettingsViewModel @Inject constructor(
                     expiresAt = data.expiresIn?.takeIf { it > 0 }?.let { "${it}s" }
                 )
             }
+            DebridProviders.REAL_DEBRID_ID -> {
+                val response = realDebridApi.startDeviceAuthorization(RealDebridApi.OPEN_SOURCE_CLIENT_ID)
+                val data = response.body()?.takeIf { response.isSuccessful } ?: return null
+                val deviceCode = data.deviceCode?.takeIf { it.isNotBlank() } ?: return null
+                val userCode = data.userCode?.takeIf { it.isNotBlank() } ?: return null
+                val verificationUrl = data.verificationUrl?.takeIf { it.isNotBlank() } ?: return null
+                DebridDeviceAuthorization(
+                    providerId = DebridProviders.REAL_DEBRID_ID,
+                    deviceCode = deviceCode,
+                    userCode = userCode,
+                    verificationUrl = verificationUrl,
+                    friendlyVerificationUrl = data.directVerificationUrl?.takeIf { it.isNotBlank() } ?: verificationUrl,
+                    intervalSeconds = data.interval?.coerceAtLeast(1) ?: 5,
+                    expiresAt = data.expiresIn?.takeIf { it > 0 }?.let { "${it}s" }
+                )
+            }
             else -> null
         }
     }
@@ -301,8 +328,37 @@ class DebridSettingsViewModel @Inject constructor(
                 )
                 premiumizeDeviceAuthorizationTokenResult(response)
             }
+            DebridProviders.REAL_DEBRID_ID -> redeemRealDebrid(normalized)
             else -> DebridDeviceAuthorizationTokenResult.Unsupported
         }
+    }
+
+    /**
+     * Real-Debrid's device sign-in hands this device its own client credentials once the code is
+     * approved; they and the refresh token are what is stored, so the account stays signed in
+     * after the hour-long access token runs out.
+     */
+    private suspend fun redeemRealDebrid(deviceCode: String): DebridDeviceAuthorizationTokenResult {
+        val credentials = realDebridApi.deviceCredentials(RealDebridApi.OPEN_SOURCE_CLIENT_ID, deviceCode)
+        val refusal = credentials.errorBody()?.use { it.string() }.orEmpty().lowercase()
+        val issued = credentials.body()?.takeIf { credentials.isSuccessful }
+        val clientId = issued?.clientId?.takeIf { it.isNotBlank() }
+        val clientSecret = issued?.clientSecret?.takeIf { it.isNotBlank() }
+        if (clientId == null || clientSecret == null) {
+            return if (refusal.contains("expired")) DebridDeviceAuthorizationTokenResult.Expired
+            else DebridDeviceAuthorizationTokenResult.Pending
+        }
+        val token = realDebridApi.token(clientId = clientId, clientSecret = clientSecret, code = deviceCode)
+        token.errorBody()?.close()
+        val body = token.body()?.takeIf { token.isSuccessful }
+        val accessToken = body?.accessToken?.takeIf { it.isNotBlank() }
+        val refreshToken = body?.refreshToken?.takeIf { it.isNotBlank() }
+        if (accessToken == null || refreshToken == null) {
+            return DebridDeviceAuthorizationTokenResult.Failed(null)
+        }
+        val stored = RealDebridDeviceCredential(clientId, clientSecret, refreshToken).encode()
+        realDebridAuth.remember(stored, accessToken, body.expiresIn)
+        return DebridDeviceAuthorizationTokenResult.Authorized(stored)
     }
 
     private fun premiumizeClientIdOrThrow(): String =

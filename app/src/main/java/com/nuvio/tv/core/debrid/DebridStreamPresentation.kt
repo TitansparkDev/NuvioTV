@@ -50,7 +50,7 @@ class DebridStreamPresentation @Inject constructor(
         }
         return groups.map { group ->
             val visibleStreams = group.streams
-                .filterNot { stream -> stream.isInactiveResolverStream(settings) }
+                .filterNot { stream -> stream.isUnconnectedServiceStream(settings) }
                 .filterNot { stream -> stream.isUncachedDebridStream() }
             val debridStreams = visibleStreams.filter { stream -> stream.isManagedDebridStream() }
             if (debridStreams.isEmpty()) return@map group.copy(streams = visibleStreams)
@@ -73,12 +73,13 @@ class DebridStreamPresentation @Inject constructor(
 
     private fun Stream.isManagedDebridStream(): Boolean {
         val status = debridCacheStatus
-        return isDirectDebrid() || (
-            needsLocalDebridResolve() &&
-                status != null &&
-                DebridProviders.byId(status.providerId)?.supports(DebridProviderCapability.LocalTorrentCacheCheck) == true &&
-                status.state != StreamDebridCacheState.CHECKING
-            )
+        if (isDirectDebrid()) return true
+        if (!needsLocalDebridResolve() || status == null) return false
+        val provider = DebridProviders.byId(status.providerId) ?: return false
+        // A Real-Debrid account entry is as good as a cache answer; its "maybe" is not.
+        return status.state != StreamDebridCacheState.CHECKING &&
+            (provider.supports(DebridProviderCapability.LocalTorrentCacheCheck) ||
+                status.state == StreamDebridCacheState.CACHED)
     }
 
     private fun Stream.isUncachedDebridStream(): Boolean =
@@ -86,9 +87,10 @@ class DebridStreamPresentation @Inject constructor(
             DebridProviders.byId(debridCacheStatus?.providerId)?.supports(DebridProviderCapability.LocalTorrentCacheCheck) == true &&
             debridCacheStatus?.state == StreamDebridCacheState.NOT_CACHED
 
-    private fun Stream.isInactiveResolverStream(settings: DebridSettings): Boolean {
+    /** Fork: a debrid stream for a service with no connected account; every connected one is used. */
+    private fun Stream.isUnconnectedServiceStream(settings: DebridSettings): Boolean {
         val streamProviderId = DebridProviders.byId(clientResolve?.service)?.id ?: return false
-        val activeProviderId = settings.activeResolverProviderId ?: return false
-        return isDirectDebrid() && streamProviderId != activeProviderId
+        if (!isDirectDebrid()) return false
+        return !DebridProviders.isVisible(streamProviderId) || settings.apiKeyFor(streamProviderId).isBlank()
     }
 }

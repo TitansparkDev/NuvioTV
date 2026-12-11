@@ -101,7 +101,37 @@ class LocalDebridAvailabilityServiceTest {
                 torboxApiKey = "tb_token"
             )
         )
-        return LocalDebridAvailabilityService(dataStore, localDebridService)
+        return LocalDebridAvailabilityService(dataStore, localDebridService, mockk(relaxed = true))
+    }
+
+    @Test
+    fun `with Real-Debrid connected a torrent TorBox lacks is cached from the Real-Debrid account or unknown`() = runTest {
+        val localDebridService = mockk<LocalDebridService>()
+        coEvery { localDebridService.checkCached(any(), any()) } returns mapOf(
+            "abc123" to LocalDebridCachedItem(name = "tb.mkv", size = 1L)
+        )
+        val accounts = mockk<DebridAccounts>()
+        coEvery { accounts.readyHashes(DebridProviders.REAL_DEBRID_ID, "rd_token", any()) } returns mapOf(
+            "def456" to DebridAccountItem(id = "1", hash = "def456", name = "rd.mkv", ready = true, sizeBytes = 2L)
+        )
+        val dataStore = mockk<DebridSettingsDataStore>()
+        every { dataStore.settings } returns flowOf(
+            DebridSettings(enabled = true, torboxApiKey = "tb_token", realDebridApiKey = "rd_token")
+        )
+        val service = LocalDebridAvailabilityService(dataStore, localDebridService, accounts)
+
+        val result = service.annotateCachedAvailability(
+            listOf(group(listOf(stream(infoHash = "ABC123"), stream(infoHash = "DEF456"), stream(infoHash = "999AAA"))))
+        )
+        val statuses = result.single().streams.map { it.debridCacheStatus }
+
+        assertEquals(StreamDebridCacheState.CACHED, statuses[0]?.state)
+        assertEquals(DebridProviders.TORBOX_ID, statuses[0]?.providerId)
+        assertEquals(StreamDebridCacheState.CACHED, statuses[1]?.state)
+        assertEquals(DebridProviders.REAL_DEBRID_ID, statuses[1]?.providerId)
+        // Real-Debrid's cache can only be found out by playing, so the third is not hidden as uncached.
+        assertEquals(StreamDebridCacheState.UNKNOWN, statuses[2]?.state)
+        assertEquals(DebridProviders.REAL_DEBRID_ID, statuses[2]?.providerId)
     }
 
     private fun group(streams: List<Stream>): AddonStreams =

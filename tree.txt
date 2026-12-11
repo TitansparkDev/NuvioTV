@@ -193,6 +193,7 @@ app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryProviderApi.kt
 app/src/main/java/com/nuvio/tv/core/cloud/CloudLibraryRepository.kt
 app/src/main/java/com/nuvio/tv/core/cloud/PremiumizeCloudLibraryProviderApi.kt
 app/src/main/java/com/nuvio/tv/core/cloud/TorboxCloudLibraryProviderApi.kt
+app/src/main/java/com/nuvio/tv/core/debrid/DebridAccounts.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridDeviceAuth.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridFileSelection.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DebridMagnetBuilder.kt
@@ -207,8 +208,10 @@ app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridStreamFilter.kt
 app/src/main/java/com/nuvio/tv/core/debrid/DirectDebridStreamPreparer.kt
 app/src/main/java/com/nuvio/tv/core/debrid/LocalDebridAvailabilityService.kt
 app/src/main/java/com/nuvio/tv/core/debrid/LocalDebridService.kt
+app/src/main/java/com/nuvio/tv/core/debrid/NotReadyRetry.kt
 app/src/main/java/com/nuvio/tv/core/debrid/PremiumizeDirectDebridResolver.kt
 app/src/main/java/com/nuvio/tv/core/debrid/PremiumizeDirectDownloadFileSelector.kt
+app/src/main/java/com/nuvio/tv/core/debrid/RealDebridAuth.kt
 app/src/main/java/com/nuvio/tv/core/debrid/RealDebridDirectDebridResolver.kt
 app/src/main/java/com/nuvio/tv/core/debrid/RealDebridFileSelector.kt
 app/src/main/java/com/nuvio/tv/core/debrid/StreamTextSizeParser.kt

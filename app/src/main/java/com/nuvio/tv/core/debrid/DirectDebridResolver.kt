@@ -183,7 +183,7 @@ class DirectDebridResolver @Inject constructor(
     private suspend fun Stream.torboxIndexKey(): String? {
         val settings = dataStore.settings.first()
         return if (needsLocalDebridResolve()) {
-            val account = localTorrentResolveCredential(settings)
+            val account = primaryLocalAccount(settings, this)
                 ?.takeIf { it.provider.id == DebridProviders.TORBOX_ID }
                 ?: return null
             torboxTorrentKey(account.apiKey, getEffectiveInfoHash(), torrentMagnetUri())
@@ -261,7 +261,7 @@ class DirectDebridResolver @Inject constructor(
         filename: String? = null
     ): DirectDebridIdentity? {
         val providerId = DebridProviders.byId(stream.clientResolve?.service)?.id
-            ?: dataStore.settings.first().activeResolverProviderId
+            ?: primaryLocalAccount(dataStore.settings.first(), stream)?.provider?.id
             ?: return null
         return directDebridIdentityOf(stream, providerId, season, episode, filename)
     }
@@ -297,12 +297,12 @@ class DirectDebridResolver @Inject constructor(
         val settings = dataStore.settings.first()
         if (!settings.canResolvePlayableLinks) return false
         if (stream.needsLocalDebridResolve()) {
-            return localTorrentResolveCredential(settings) != null
+            return DebridProviders.localTorrentServices(settings).isNotEmpty()
         }
         if (!stream.isDirectDebrid() || stream.getStreamUrl() != null) return false
         val providerId = DebridProviders.byId(stream.clientResolve?.service)?.id ?: return false
-        return providerId == settings.activeResolverProviderId &&
-            settings.apiKeyFor(providerId).isNotBlank()
+        // Fork: every connected account is used, not only the preferred one.
+        return DebridProviders.isVisible(providerId) && settings.apiKeyFor(providerId).isNotBlank()
     }
 
     private suspend fun getCachedResult(cacheKey: String): DirectDebridResolveResult.Success? =
@@ -351,7 +351,7 @@ class DirectDebridResolver @Inject constructor(
     private suspend fun Stream.directDebridResolveIdentity(season: Int?, episode: Int?): DirectDebridResolveIdentity? {
         if (needsLocalDebridResolve()) {
             val settings = dataStore.settings.first()
-            val account = localTorrentResolveCredential(settings) ?: return null
+            val account = primaryLocalAccount(settings, this) ?: return null
             val apiKey = account.apiKey.trim().takeIf { it.isNotBlank() } ?: return null
             val identity = getEffectiveInfoHash() ?: torrentMagnetUri() ?: behaviorHints?.filename ?: return null
             val fingerprint = apiKey.stableFingerprint()
@@ -369,7 +369,7 @@ class DirectDebridResolver @Inject constructor(
         val resolve = clientResolve ?: return null
         val providerId = DebridProviders.byId(resolve.service)?.id ?: return null
         val settings = dataStore.settings.first()
-        if (!settings.canResolvePlayableLinks || providerId != settings.activeResolverProviderId) return null
+        if (!settings.canResolvePlayableLinks || !DebridProviders.isVisible(providerId)) return null
         val apiKey = settings.apiKeyFor(providerId).trim().takeIf { it.isNotBlank() } ?: return null
         val identity = resolve.infoHash
             ?: resolve.magnetUri
@@ -397,24 +397,51 @@ class DirectDebridResolver @Inject constructor(
         speculative: Boolean
     ): DirectDebridResolveResult {
         val settings = dataStore.settings.first()
-        val account = localTorrentResolveCredential(settings) ?: return DirectDebridResolveResult.MissingApiKey
+        val accounts = localAccountsInTryOrder(settings, stream)
+        if (accounts.isEmpty()) return DirectDebridResolveResult.MissingApiKey
         val hash = stream.getEffectiveInfoHash()?.trim()?.lowercase()
+        // NOT_CACHED is only given when every connected account was asked and said no.
         if (stream.debridCacheStatus?.state == StreamDebridCacheState.NOT_CACHED) {
             return DirectDebridResolveResult.NotCached
         }
-        if (
-            !hash.isNullOrBlank() &&
-            stream.debridCacheStatus?.state != StreamDebridCacheState.CACHED &&
-            account.provider.supports(DebridProviderCapability.LocalTorrentCacheCheck)
-        ) {
-            when (localDebridService.isCached(account, hash)) {
-                false -> return DirectDebridResolveResult.NotCached
-                true, null -> Unit
-            }
-        }
-
         val magnet = DebridMagnetBuilder.fromStream(stream)
             ?: return DirectDebridResolveResult.Stale
+        val markedCachedOn = stream.debridCacheStatus
+            ?.takeIf { it.state == StreamDebridCacheState.CACHED }
+            ?.providerId
+            ?.let { DebridProviders.byId(it)?.id }
+
+        // Fork: every connected account, the one the list found it on first. Each later account
+        // is tried only when the one before could not play it.
+        var outcome: DirectDebridResolveResult = DirectDebridResolveResult.NotCached
+        for (account in accounts) {
+            if (
+                !hash.isNullOrBlank() &&
+                account.provider.id != markedCachedOn &&
+                account.provider.supports(DebridProviderCapability.LocalTorrentCacheCheck) &&
+                localDebridService.isCached(account, hash) == false
+            ) {
+                continue
+            }
+            val result = resolveLocalTorrentWith(account, stream, magnet, season, episode, speculative)
+            when (result) {
+                is DirectDebridResolveResult.Success -> return result
+                // A refused or missing key, a busy service or a torrent this account cannot play:
+                // the next account may still have it.
+                else -> if (outcome == DirectDebridResolveResult.NotCached) outcome = result
+            }
+        }
+        return outcome
+    }
+
+    private suspend fun resolveLocalTorrentWith(
+        account: DebridServiceCredential,
+        stream: Stream,
+        magnet: String,
+        season: Int?,
+        episode: Int?,
+        speculative: Boolean
+    ): DirectDebridResolveResult {
         val resolveStream = stream.copy(
             clientResolve = StreamClientResolve(
                 type = "torrent",
@@ -433,7 +460,8 @@ class DirectDebridResolver @Inject constructor(
                 service = account.provider.id,
                 serviceIndex = null,
                 serviceExtension = null,
-                isCached = stream.debridCacheStatus?.state == StreamDebridCacheState.CACHED,
+                isCached = stream.debridCacheStatus?.state == StreamDebridCacheState.CACHED &&
+                    DebridProviders.byId(stream.debridCacheStatus.providerId)?.id == account.provider.id,
                 stream = null
             )
         )
@@ -442,15 +470,35 @@ class DirectDebridResolver @Inject constructor(
             DebridProviders.TORBOX_ID ->
                 torboxResolver.resolve(resolveStream, season, episode, cleanupFor(speculative))
             DebridProviders.PREMIUMIZE_ID -> premiumizeResolver.resolve(resolveStream, season, episode)
+            // A speculative resolve never adds to Real-Debrid: only what is already in the account.
+            DebridProviders.REAL_DEBRID_ID ->
+                realDebridResolver.resolve(resolveStream, season, episode, mayAddToAccount = !speculative)
             else -> DirectDebridResolveResult.Error
         }
     }
 
-    private fun localTorrentResolveCredential(
-        settings: com.nuvio.tv.domain.model.DebridSettings
-    ): DebridServiceCredential? =
-        settings.activeResolverCredential
-            ?.takeIf { credential -> credential.provider.supports(DebridProviderCapability.LocalTorrentResolve) }
+    /**
+     * The connected accounts that can play a plain torrent, in the order they are tried: the one the
+     * stream list found it cached on, then the others in the preferred order.
+     */
+    private fun localAccountsInTryOrder(
+        settings: com.nuvio.tv.domain.model.DebridSettings,
+        stream: Stream
+    ): List<DebridServiceCredential> {
+        val services = DebridProviders.localTorrentServices(settings)
+        val status = stream.debridCacheStatus
+        val cachedOn = DebridProviders.byId(status?.providerId)?.id
+            ?.takeIf { status?.state == StreamDebridCacheState.CACHED }
+            ?: return services
+        val first = services.firstOrNull { it.provider.id == cachedOn } ?: return services
+        return listOf(first) + services.filter { it !== first }
+    }
+
+    /** The account a plain torrent is expected to play from, which names its cached link. */
+    private fun primaryLocalAccount(
+        settings: com.nuvio.tv.domain.model.DebridSettings,
+        stream: Stream
+    ): DebridServiceCredential? = localAccountsInTryOrder(settings, stream).firstOrNull()
 }
 
 private const val DIRECT_DEBRID_RESOLVE_CACHE_TTL_MS = 15L * 60L * 1000L

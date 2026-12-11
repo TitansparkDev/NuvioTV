@@ -3,12 +3,17 @@ package com.nuvio.tv.core.debrid
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.remote.api.RealDebridApi
 import com.nuvio.tv.data.remote.dto.RealDebridAddTorrentDto
+import com.nuvio.tv.data.remote.dto.RealDebridDeviceCodeDto
+import com.nuvio.tv.data.remote.dto.RealDebridDeviceCredentialsDto
+import com.nuvio.tv.data.remote.dto.RealDebridTokenDto
+import com.nuvio.tv.data.remote.dto.RealDebridTorrentListItemDto
 import com.nuvio.tv.data.remote.dto.RealDebridTorrentFileDto
 import com.nuvio.tv.data.remote.dto.RealDebridTorrentInfoDto
 import com.nuvio.tv.data.remote.dto.RealDebridUnrestrictLinkDto
 import com.nuvio.tv.domain.model.DebridSettings
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamClientResolve
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
@@ -71,7 +76,49 @@ class RealDebridDirectDebridResolverTest {
     }
 
     @Test
-    fun `resolve deletes transient torrent when cached listing is stale`() = runTest {
+    fun `a title already downloaded in the account plays without adding it again`() = runTest {
+        val api = FakeRealDebridApi(
+            addResponse = Response.success(201, RealDebridAddTorrentDto(id = "unused")),
+            infoResponses = mutableListOf(
+                Response.success(
+                    RealDebridTorrentInfoDto(
+                        id = "in_account",
+                        status = "downloaded",
+                        files = listOf(RealDebridTorrentFileDto(id = 7, path = "/right.mkv", bytes = 20, selected = 1)),
+                        links = listOf("https://real-debrid.example/link")
+                    )
+                )
+            ),
+            unrestrictResponse = Response.success(
+                RealDebridUnrestrictLinkDto(filename = "right.mkv", filesize = 20, download = "https://cdn.example/right.mkv")
+            ),
+            accountTorrents = listOf(
+                RealDebridTorrentListItemDto(id = "in_account", hash = "ABCDEF", status = "downloaded")
+            )
+        )
+
+        val result = resolver(api).resolve(stream(fileIdx = 7), season = null, episode = null, mayAddToAccount = false)
+
+        assertTrue(result is DirectDebridResolveResult.Success)
+        assertEquals(0, api.addCalls)
+        assertEquals(0, api.deleteCalls)
+    }
+
+    @Test
+    fun `a speculative resolve never adds a title that is not in the account`() = runTest {
+        val api = FakeRealDebridApi(
+            addResponse = Response.success(201, RealDebridAddTorrentDto(id = "rd_torrent")),
+            infoResponses = mutableListOf()
+        )
+
+        val result = resolver(api).resolve(stream(fileIdx = 7), season = null, episode = null, mayAddToAccount = false)
+
+        assertEquals(DirectDebridResolveResult.NotCached, result)
+        assertEquals(0, api.addCalls)
+    }
+
+    @Test
+    fun `resolve deletes the torrent again when Real-Debrid would have to download it`() = runTest {
         val api = FakeRealDebridApi(
             addResponse = Response.success(201, RealDebridAddTorrentDto(id = "rd_torrent")),
             infoResponses = mutableListOf(
@@ -96,7 +143,7 @@ class RealDebridDirectDebridResolverTest {
 
         val result = resolver.resolve(stream(fileIdx = 7), season = null, episode = null)
 
-        assertTrue(result is DirectDebridResolveResult.Stale)
+        assertEquals(DirectDebridResolveResult.NotCached, result)
         assertEquals(1, api.deleteCalls)
         assertEquals(0, api.unrestrictCalls)
     }
@@ -109,10 +156,18 @@ class RealDebridDirectDebridResolverTest {
                 realDebridApiKey = "rd_token"
             )
         )
+        val auth = mockk<RealDebridAuth>()
+        coEvery { auth.call<Any?>(any(), any()) } coAnswers {
+            @Suppress("UNCHECKED_CAST")
+            val block = secondArg<Any>() as suspend (String) -> Response<Any?>
+            block("Bearer rd_token")
+        }
         return RealDebridDirectDebridResolver(
             dataStore = dataStore,
             api = api,
-            fileSelector = RealDebridFileSelector()
+            fileSelector = RealDebridFileSelector(),
+            auth = auth,
+            accounts = DebridAccounts(dataStore, api, auth)
         )
     }
 
@@ -154,7 +209,8 @@ class RealDebridDirectDebridResolverTest {
         private val infoResponses: MutableList<Response<RealDebridTorrentInfoDto>>,
         private val unrestrictResponse: Response<RealDebridUnrestrictLinkDto> = Response.success(
             RealDebridUnrestrictLinkDto(download = "")
-        )
+        ),
+        private val accountTorrents: List<RealDebridTorrentListItemDto> = emptyList()
     ) : RealDebridApi {
         var addCalls = 0
         var infoCalls = 0
@@ -208,5 +264,28 @@ class RealDebridDirectDebridResolverTest {
             deleteCalls++
             return Response.success("".toResponseBody())
         }
+
+        override suspend fun listTorrents(
+            authorization: String,
+            limit: Int,
+            page: Int
+        ): Response<List<RealDebridTorrentListItemDto>> = Response.success(accountTorrents)
+
+        override suspend fun startDeviceAuthorization(
+            clientId: String,
+            newCredentials: String
+        ): Response<RealDebridDeviceCodeDto> = error("not used")
+
+        override suspend fun deviceCredentials(
+            clientId: String,
+            deviceCode: String
+        ): Response<RealDebridDeviceCredentialsDto> = error("not used")
+
+        override suspend fun token(
+            clientId: String,
+            clientSecret: String,
+            code: String,
+            grantType: String
+        ): Response<RealDebridTokenDto> = error("not used")
     }
 }
