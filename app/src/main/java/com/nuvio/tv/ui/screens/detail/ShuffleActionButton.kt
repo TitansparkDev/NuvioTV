@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -25,7 +24,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import com.nuvio.tv.ui.util.rememberLongPressKeyTracker
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -57,9 +55,12 @@ private fun isShuffleSelectKey(keyCode: Int): Boolean {
  * something unpredictable, and it should not read as another utility icon sitting beside
  * "add to library".
  *
- * The motion is deliberately restrained. The gradient drifts slowly at all times; the icon
- * only turns while the button holds focus. A permanently spinning element on a screen
- * someone is sitting back from gets noticed for the wrong reasons.
+ * The motion is deliberately restrained: the gradient drifts slowly, nothing spins. The
+ * shuffle glyph is not symmetric, so turning it made the icon look off-centre.
+ *
+ * The gradient circle and the button (which draws the focus ring) must scale as one. The
+ * button's own focus scale is switched off and the shared box takes the same 1.1x the other
+ * hero buttons use; scaling both separately left the ring floating outside the circle.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -87,19 +88,9 @@ fun ShuffleActionButton(
         label = "shuffleGradient"
     )
 
-    val iconTurn by transition.animateFloat(
-        initialValue = -12f,
-        targetValue = 12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "shuffleTurn"
-    )
-
-    // The hero row's other buttons grow on focus via the card scale; match that feel.
+    // Matches IconButtonDefaults' focused scale, which the other hero buttons use.
     val focusScale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1f,
+        targetValue = if (isFocused) FOCUSED_SCALE else 1f,
         animationSpec = tween(durationMillis = 160),
         label = "shuffleScale"
     )
@@ -155,21 +146,23 @@ fun ShuffleActionButton(
                 contentColor = Color.White,
                 focusedContentColor = Color.White
             ),
+            // The same ring as the other hero buttons, drawn on the circle's own edge.
             border = IconButtonDefaults.border(
                 focusedBorder = Border(
-                    border = BorderStroke(NuvioTheme.spacing.xxs, NuvioTheme.colors.FocusRing),
+                    border = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs),
                     shape = CircleShape
                 )
             ),
+            scale = IconButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             shape = IconButtonDefaults.shape(shape = CircleShape)
         ) {
             Icon(
                 imageVector = Icons.Default.Shuffle,
                 contentDescription = contentDescription,
-                modifier = Modifier
-                    .size(NuvioTheme.spacing.xl)
-                    .rotate(if (isFocused) iconTurn else 0f)
+                modifier = Modifier.size(NuvioTheme.spacing.xl)
             )
         }
     }
 }
+
+private const val FOCUSED_SCALE = 1.1f
