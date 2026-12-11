@@ -3,8 +3,8 @@
 # Fork-only guard: are the instant playback paths still called from production code?
 #
 # Several earlier pieces shipped as helpers that nothing called, so their unit tests passed
-# while playback behaved as before. Like check-torbox-instant.sh this greps the main source
-# tree, so it takes a second and cannot be broken by an unrelated test that stops compiling.
+# while playback behaved as before. It greps the main source tree
+#, so it takes a second and cannot be broken by an unrelated test that stops compiling.
 #
 # Exit 0 = every call site is wired. Exit 1 = something is missing.
 #

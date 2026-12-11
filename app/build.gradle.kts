@@ -188,8 +188,9 @@ android {
         // In-app updater (GitHub Releases)
         // Fork: the in-app updater must check this fork's releases, not upstream's, or it
         // would offer an APK signed with a different key that Android refuses to install
-        // (and which would not contain the shuffle button).
-        buildConfigField("String", "GITHUB_OWNER", "\"Titanspark21\"")
+        // (and which would not contain the shuffle button). The fork moved to TitansparkDev;
+        // GitHub still redirects the old name, but the updater should not depend on that.
+        buildConfigField("String", "GITHUB_OWNER", "\"TitansparkDev\"")
         buildConfigField("String", "GITHUB_REPO", "\"NuvioTV\"")
 
         // Fork: -PFORK_BUILD=<n> appends a build counter to the upstream version.

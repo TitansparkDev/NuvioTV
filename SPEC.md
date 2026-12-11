@@ -64,13 +64,7 @@ was deliberately left behind and why.
 
 ## What is deliberately preserved
 
-Upstream is removing the built-in debrid integration. This fork keeps **Torbox Instant** and
-guards it in CI: a shell script checks that all 16 source files exist and still contain the
-symbol that makes them matter, that the provider keeps its four capabilities, and that the
-runbook is present. A failure blocks the release and opens an issue. Restore procedure and file
-list: `preservation/TORBOX-INSTANT.md`; snapshot tag `torbox-instant-v1`.
-
-Also kept where other forks strip: all four ABIs and the universal APK, Android TV
+Kept where other forks strip: all four ABIs and the universal APK, Android TV
 channel/preview-program sync, the home layout picker, colour themes, IAMF and MPEG-H decoders.
 
 ## Constraints and edge cases

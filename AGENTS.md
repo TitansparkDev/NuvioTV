@@ -6,8 +6,8 @@ Streamer and ships the `full` flavor with four ABI APKs plus a universal APK.
 Build locally with `./gradlew :app:assembleFullDebug` or
 `./gradlew :app:assembleFullRelease`; signing and SDK paths come from `local.properties` and
 the local keystore. The scheduled release workflow fetches `upstream/dev`, merges it into the
-fork, runs the Torbox preservation guard, and publishes signed GitHub release APKs. The app's
-full flavor updater reads releases from `Titanspark21/NuvioTV`.
+fork, and publishes signed GitHub release APKs. The app's
+full flavor updater reads releases from `TitansparkDev/NuvioTV` (formerly Titanspark21).
 
 The audio controls include Dialogue Leveler (dynamic-range compression) for both ExoPlayer PCM
 and MPV/libavfilter playback. Its level is persisted independently, uses a peak safety ceiling,

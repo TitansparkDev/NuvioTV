@@ -91,64 +91,6 @@ jobs:
             --title "Upstream sync needs a hand ($(date -u +%Y-%m-%d))" \
             --body "The scheduled sync could not merge upstream/dev at ${{ steps.decide.outputs.upstream_sha }} into this fork without conflicts. Upstream has edited the same lines as a fork change. Resolve it locally with \`git fetch upstream && git merge upstream/dev\`, push, then re-run this workflow. No release was published, so the app keeps offering the last good build."
 
-      # Upstream has said it wants the built-in debrid integration gone. This fork keeps
-      # it, and the sync above merges upstream changes, so check the feature survived before
-      # spending an hour building a release that quietly lost it. See
-      # preservation/TORBOX-INSTANT.md.
-      - name: Check Torbox Instant survived the upstream merge
-        if: steps.decide.outputs.proceed == 'true'
-        id: torbox_guard
-        run: bash scripts/check-torbox-instant.sh
-
-      # A guard failure means upstream has finally removed the feature. Stop here - the
-      # push and the release both come later, so nothing ships and the device keeps the
-      # last good build - and say so somewhere Ajay will actually see it. Without this the
-      # run just goes red in a tab nobody opens.
-      - name: Report that Torbox Instant is missing
-        if: failure() && steps.torbox_guard.outcome == 'failure'
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          # The schedule retries every 6 hours; without this check that is four new issues
-          # a day saying the same thing.
-          existing="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
-            --label torbox-instant --limit 1 --json number --jq '.[].number' || true)"
-
-          if [[ -n "${existing}" ]]; then
-            gh issue comment "${existing}" --repo "${GITHUB_REPOSITORY}" \
-              --body "Still missing as of upstream \`${{ steps.decide.outputs.upstream_sha }}\` ($(date -u +%Y-%m-%d\ %H:%M) UTC). No release published."
-            exit 0
-          fi
-
-          gh label create torbox-instant --repo "${GITHUB_REPOSITORY}" \
-            --color B60205 --description "Fork-preserved feature is missing from upstream" 2>/dev/null || true
-
-          {
-            echo "The upstream sync merged cleanly, but the Torbox Instant guard failed"
-            echo "afterwards. That means upstream has removed or gutted part of the built-in"
-            echo "debrid integration this fork deliberately keeps."
-            echo
-            echo "**Nothing was published.** The merged branch was not pushed and no release"
-            echo "was created, so the TV keeps offering the last good build. This will keep"
-            echo "happening every 6 hours until it is resolved."
-            echo
-            echo "What to do:"
-            echo
-            echo "1. \`git fetch upstream && git merge upstream/dev\`"
-            echo "2. \`bash scripts/check-torbox-instant.sh\` to see exactly what went."
-            echo "3. Restore it: \`git checkout torbox-instant-v1 -- <the paths named in the failure>\`"
-            echo "4. Fix any call sites upstream changed around it, commit, push."
-            echo
-            echo "Every file the feature is built from is listed in \`preservation/TORBOX-INSTANT.md\`."
-            echo
-            echo "Failing run: ${RUN_URL}"
-          } > torbox-issue.md
-
-          gh issue create --repo "${GITHUB_REPOSITORY}" \
-            --title "Torbox Instant is missing from upstream - sync halted" \
-            --label torbox-instant \
-            --body-file torbox-issue.md
-
       - name: Read version and pick a build number
         if: steps.decide.outputs.proceed == 'true'
         id: version
@@ -334,7 +276,7 @@ jobs:
       # exists so that no other failure is silent, because an unattended job that only
       # reports into the Actions tab is an unattended job nobody hears fail.
       - name: Report any other failure
-        if: failure() && steps.sync.outputs.conflict != 'true' && steps.torbox_guard.outcome != 'failure'
+        if: failure() && steps.sync.outputs.conflict != 'true'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -351,9 +293,9 @@ jobs:
             --color D93F0B --description "Automatic upstream sync failed" 2>/dev/null || true
 
           {
-            echo "The 6-hourly sync failed at a step other than the upstream merge or the Torbox"
-            echo "Instant guard, so this is most likely a build or publishing problem rather"
-            echo "than an upstream change to work around."
+            echo "The 6-hourly sync failed at a step other than the upstream merge, so this is"
+            echo "most likely a build or publishing problem rather than an upstream change to"
+            echo "work around."
             echo
             echo "No release was published; the TV keeps offering the last good build. It will"
             echo "retry in 6 hours and comment here rather than opening another issue."
