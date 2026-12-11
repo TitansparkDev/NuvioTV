@@ -422,7 +422,7 @@ class StreamSearchSessionCacheTest {
             serverStreams = mockk {
                 every { isNativeRequest(any()) } returns false
                 every { revision } returns 0
-                every { sources(any(), any(), any(), any(), any()) } returns servers
+                every { sources(any(), any(), any(), any(), any(), any()) } returns servers
             }
         )
         repository.keystoreDispatcher = StandardTestDispatcher(testScheduler)
